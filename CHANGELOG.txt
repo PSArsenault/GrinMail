@@ -1,0 +1,74 @@
+1.0.3 - 2026-12-01
+Selecting a contact updates To without closing GrinMail or moving focus to Subject.
+
+1.0.2 - 2026-12-01
+Show alt names in soft lavender, ahead of friend/guild name colors.
+Gold remains the favorite and selection accent.
+
+1.0.1 - 2026-12-01
+Always start on All after login or reload; keep tab selection only within the session.
+
+0.3.10-beta.1 - 2026-12-01
+Cache full Forever alt names including surnames. Hide legacy incomplete alt records
+until relearned at login. Replace native mail suggestions with filtered GrinMail contacts.
+
+1.0.0 - 2026-12-01
+First public release prepared for CurseForge. Searchable mail contacts, autocomplete,
+favorites, guild contacts, learned alts, recent recipients and blocklist.
+Author: Grinikth. License: All Rights Reserved.
+
+0.3.9-beta.1 - 2026-12-01
+Widen contacts by 24 UI pixels and reserve a separate scrollbar gutter.
+
+0.3.8-beta.1 - 2026-11-30
+Use the standard Blizzard mail portrait as the addon icon.
+
+0.3.7-beta.1 - 2026-11-30
+Replace More with two balanced rows of always-visible tabs. Compact contact rows
+preserve seven visible entries at normal size. Rename the help button to Help.
+
+0.3.6-beta.1 - 2026-11-30
+Fix stale Undo after restoring via Blocked. Remember tabs, record alt logins,
+allow removing cached alts, improve empty states, add Help and separate history clearing.
+
+0.3.5-beta.1 - 2026-11-30
+Single-row navigation with More menu, borderless favorites, cleaner class labels,
+header counts, extra visible row, keyboard selection and immediate hide Undo.
+
+0.3.4-beta.1 - 2026-11-30
+Class icons, larger contact names, class-colored details, consistent favorite stars,
+opaque background, recipient-aware footer actions and search keyboard controls.
+
+0.3.3-beta.1 - 2026-11-30
+Use the built-in Favorites star atlas instead of the reputation arrow texture.
+
+0.3.2-beta.1 - 2026-11-30
+Crop favorite icon to a single star using the native reputation icon coordinates.
+
+0.3.1-beta.1 - 2026-11-30
+Match the mail window dimensions; adaptive rows, compact footer, gold tabs,
+striped rows, favorite stars, search hint and empty states.
+
+0.3.0-beta.1 - 2026-11-30
+Automatic account-wide alt cache, Alts tab, manual blocklist and Social ignore filtering.
+Blocked tab restores manual blocks. Right-click a contact to hide it.
+
+0.2.1-beta.1 - 2026-11-30
+Arrow reduced from 28px to 24px. Status distinguishes cached and visible counts
+and identifies the rulesets behind rejected groups. Filtering unchanged.
+
+0.2.0-beta.1 - 2026-11-30
+Larger cropped down arrow. Scrollable All/Friends/Guild/Recent/Favorites tabs.
+Class labels from Battle.net and guild/friend rosters, with unknown fallback.
+Per-row +/- favorite toggle; favorites first in every tab. Social favorites seed
+GrinMail favorites; a manual override wins and is never written back to Battle.net.
+Ruleset checks now also use explicit Forever rich-presence labels. Unknown and
+other-ruleset Battle.net entries are hidden, including cached autocomplete entries.
+
+0.1.0-beta.1 - 2026-11-30
+Initial standalone prerelease extracted from Grinikth mail contacts 2.1.33.
+Independent GrinMailDB storage and /grinmail commands.
+Native recipient autocomplete, searchable contact panel, saved/recent names.
+Compact down-arrow button; blue friends, green guildmates, blue priority.
+One-time legacy contact copy; pair with Grinikth 2.1.34 or newer.
+Offline tests pass; standalone live test pending. Not yet published.

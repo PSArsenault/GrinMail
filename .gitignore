@@ -1,0 +1,15 @@
+# Ignore everything except the reviewed public source files.
+/*
+!/.gitignore
+!/README.md
+!/README.txt
+!/LICENSE.txt
+!/CHANGELOG.txt
+!/build.py
+!/test_core.py
+!/test_mail.py
+!/src/
+/src/*
+!/src/Core.lua
+!/src/MailContacts.lua
+!/src/GrinMail.toc

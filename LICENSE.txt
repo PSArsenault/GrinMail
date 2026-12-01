@@ -1,0 +1,8 @@
+Copyright (c) 2026 Grinikth. All rights reserved.
+
+You may download, install and use GrinMail for personal gameplay.
+Redistribution, publication of modified versions, and reuse of its code or
+original artwork require prior permission from Grinikth.
+
+World of Warcraft and referenced Blizzard interface assets belong to their
+respective owners. No ownership of those assets is claimed.

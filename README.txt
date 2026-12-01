@@ -1,0 +1,86 @@
+GrinMail 1.0.3
+
+A standalone mail contact helper for World of Warcraft: Forever (interface 16001).
+No required addon dependencies. English interface.
+
+INSTALL
+Extract the ZIP so Interface/AddOns/GrinMail/GrinMail.toc exists.
+Enable GrinMail on the desired character, then reload/restart as needed.
+Open the mailbox's Send Mail tab. Type a name in To for autocomplete, or click
+the small down-arrow between the recipient field and Postage to open contacts.
+Use arrows and Enter or click to select a GrinMail suggestion in the native dropdown.
+Blizzard's suggestion provider is disabled for this recipient field while GrinMail
+is installed there, preventing unknown native cross-ruleset suggestions.
+
+CONTACTS
+Alts are lavender, friends blue, and guildmates green. Alt color takes priority,
+then friend color. Gold marks favorites and selection.
+Other saved/recent recipients are white. Labels show saved/recent/social status.
+Click a dim star to favorite a contact, or its gold star to remove the favorite.
+Class icons and colored class details help distinguish characters.
+All seven tabs stay visible in two balanced rows:
+All, Favorites, Friends, Guild / Alts, Recent, Blocked.
+Mouse wheel or scrollbar moves
+the list without pages. Search matches names or classes within the selected tab.
+Up/Down in search highlights a contact and scrolls it into view; Enter fills the
+recipient with the highlighted name. Escape clears search, then closes
+the pane. The header shows the visible range and total. Rulesets are in tooltips.
+The footer identifies the current To recipient; its actions are disabled when blank.
+Favorite pins the recipient. Clear history removes its recent-send history only;
+favorites, friends, guildmates and alts remain. All is the default after login or
+reload; tab choices persist between mailbox visits within that session.
+Hover Help beside the title for controls and color help.
+Saved names sort first, then recent sends, then the other names alphabetically.
+Successful sends are remembered. Failed and cancelled sends are not.
+
+ALTS AND BLOCKLIST
+Log into each character with GrinMail enabled to learn its name and class.
+Version 0.3.10 fixes surnames: log into each alt again to repair old first-name-only
+records. Legacy incomplete records are hidden from Alts until relearned.
+Alts are shared through account-wide SavedVariables, filtered to the same region,
+ruleset and faction; the current character is omitted. No filesystem scan occurs.
+Alt tooltips show their last recorded login. In Alts, Shift-right-click removes
+an old/deleted character from the cache; logging into it with GrinMail adds it again.
+Right-click a contact or click Hide to hide it from all suggestion sources.
+An immediate Undo button restores the last contact hidden during this session.
+Restoring that contact through Blocked also clears the Undo message.
+Blocked lists manual blocks and character Social ignores. Undo removes manual
+blocks; Social ignores must be removed in the game's Social pane. History and
+favorites remain intact. Blocks share across characters in the same region,
+ruleset and faction when those identifiers are known, otherwise stay local.
+Battle.net block account names are not treated as character names: no reliable
+blocked-account-to-character mapping is available in the inspected client API.
+This filters GrinMail suggestions, not mail manually typed and sent by the user.
+Account-wide caches become available to other clients after normal saved-data
+writes/loads; simultaneous clients may overwrite each other's SavedVariables.
+
+COMMANDS
+/grinmail          Open/close contacts while Send Mail is visible.
+/grinmail status   Show local roster/filter diagnostics.
+
+LIMITATIONS
+Battle.net character names are learned when their game accounts are exposed
+online in the same project, region and faction. Offline friends may only appear
+if previously cached. Battle.net entries without verified matching ruleset/realm
+are hidden. Autocomplete uses only GrinMail's eligible contact list; unknown native
+names are not included. You can still enter a recipient manually.
+Contact data is isolated by realm/faction where available, otherwise character
+GUID/faction. In Forever this commonly means a separate cache per character.
+Social flags are cached; a former friend/guildmate can retain their previous label.
+No guaranteed compatibility with addons that replace the entire send-mail UI.
+
+GRINIKTH USERS
+Use Grinikth 2.1.34 or newer: the old embedded mail module has been removed.
+If Grinikth is enabled, GrinMail copies its old contacts once on first load.
+The copy goes into GrinMailDB; GrinikthDB is not modified. This is not ongoing sync.
+Other Grinikth settings and modules remain independent. Do not use GrinMail with
+Grinikth 2.1.33 or earlier, which would load duplicate mail interfaces.
+
+PRIVACY AND BEHAVIOR
+Contacts are stored locally in GrinMailDB. No analytics, external communication,
+automatic mail sending, item attachment or confirmation acceptance.
+User performs every send. The addon only supplies recipient suggestions.
+
+STATUS
+Derived from the user's Grinikth mail module v2.1.33. Offline regression and
+packaging checks pass. The owner reported in-game testing complete on December 1, 2026.

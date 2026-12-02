@@ -136,7 +136,7 @@ function M.SetBlocked(name,enabled)
     blocks()[name:lower()]=enabled and name or nil
     if not enabled and lastHidden and lastHidden:lower()==name:lower() then lastHidden=nil end
 end
-function M.CacheAlt(login)
+function M.PlayerName()
     -- Forever returns the surname separately; UnitName's first result is not a mail address.
     local name,surname
     if UnitNameUnmodified then name,surname=UnitNameUnmodified("player")
@@ -145,6 +145,10 @@ function M.CacheAlt(login)
     local separator=Constants and Constants.CharacterNameSeparatorConsts
         and P.Plain(Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR) or " "
     if name and surname then name=clean(name..separator..surname) end
+    return name
+end
+function M.CacheAlt(login)
+    local name=M.PlayerName()
     local guid=UnitGUID and clean(UnitGUID("player"))
     local rule=ruleset() or realmRuleset(GetRealmName())
     local faction=P.Plain(UnitFactionGroup("player"))
@@ -170,6 +174,10 @@ function M.Entries()
             result[key]=entry
         end
     end
+    -- The current character may also be cached as a guildmate, friend or recent.
+    -- Exclude only their full address; keep other characters sharing a first name.
+    local selfName=M.PlayerName()
+    if selfName then result[selfName:lower()]=nil end
     return result
 end
 function M.Remember(name, source, metadata, store)
@@ -383,6 +391,9 @@ function M.KnownAltAllowed(name)
     end
     return not known
 end
+function M.NameColor(entry)
+    return entry.alt and "|cffc4a7e7" or (entry.friend or entry.friendUnknown) and "|cff66b3ff" or entry.guild and "|cff40ff40" or "|cffffffff"
+end
 function M.Complete(source, text, limit, cursor, allowFullMatch, ...)
     -- Do not call the native provider: its alt suggestions can cross Forever rulesets.
     -- Keep Blizzard's dropdown/keyboard UI, populated exclusively by our filtered list.
@@ -395,16 +406,36 @@ function M.Complete(source, text, limit, cursor, allowFullMatch, ...)
         local key=entry.name:lower()
         if #result>=limit then break end
         if key:sub(1,#query)==query and not seen[key] and (allowFullMatch or key~=query) then
-            result[#result+1]={name=entry.name, priority=Enum.AutoCompletePriority.Friend}
+            result[#result+1]={name=entry.name, priority=Enum.AutoCompletePriority.Friend, grinMailColor=M.NameColor(entry)}
             seen[key]=true
         end
     end
     return result
 end
-local autocompleteWrapper
+local autocompleteWrapper, autocompleteColorHooked
+function M.ColorAutocomplete(dropdown, results)
+    if not dropdown or dropdown.parent~=SendMailNameEditBox
+        or SendMailNameEditBox.autoCompleteSource~=autocompleteWrapper
+        or InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
+    local maximum=AUTOCOMPLETE_MAX_BUTTONS or 5
+    for i=1,math.min(#results,maximum) do
+        -- The last button is the native continuation marker when more results exist.
+        if i<maximum or #results<=maximum then
+            local info=results[i]
+            local button=_G["AutoCompleteButton"..i]
+            if button and info.grinMailColor then
+                button:SetText(info.grinMailColor..info.name.."|r")
+            end
+        end
+    end
+end
 local function installAutocomplete()
     local box=SendMailNameEditBox
     if not box or not Enum or not Enum.AutoCompletePriority then return end
+    if not autocompleteColorHooked and type(AutoComplete_UpdateResults)=="function" then
+        hooksecurefunc("AutoComplete_UpdateResults",M.ColorAutocomplete)
+        autocompleteColorHooked=true
+    end
     if box.autoCompleteSource==autocompleteWrapper and autocompleteWrapper then return end
     local source=box.autoCompleteSource
     if type(source)~="function" then return end
@@ -422,6 +453,8 @@ function M.Select(name)
     if not usable() then return end
     name = clean(name)
     if not name or M.BlockReason(name) then return end
+    local selfName=M.PlayerName()
+    if selfName and name:lower()==selfName:lower() then return end
     local entry=M.Entries()[name:lower()]
     if entry and entry.friendUnknown and not entry.friend and not entry.guild then
         P.Say("This friend's ruleset is unavailable. Verify the intended character uses your ruleset before sending.")
@@ -468,11 +501,6 @@ local function layout()
         tab:ClearAllPoints(); tab:SetPoint("TOPLEFT",14+column*(w+4),second and -96 or -72)
         tab:SetWidth(w)
     end
-    for i,row in ipairs(panel.rows) do
-        -- Leave a separate gutter for the scrollbar, outside every row/button.
-        row:SetWidth(width-66)
-        row.text:SetWidth(width-147); row.detail:SetWidth(width-147)
-    end
     local actionWidth=(width-36)/3
     for i,b in ipairs(panel.actions) do
         b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT",12+(i-1)*(actionWidth+6),14)
@@ -495,11 +523,18 @@ refresh=function()
     panel.scroll:SetValue(offset)
     panel.adjusting=false
     if maximum>0 then panel.scroll:Show() else panel.scroll:Hide() end
+    -- Reserve a fixed 32px scrollbar lane only when scrolling is needed.
+    -- Row backgrounds fill the remaining content width; names stop before stars.
+    local rowWidth=panel:GetWidth()-28-(maximum>0 and 32 or 0)
+    for _,row in ipairs(panel.rows) do
+        row:SetWidth(rowWidth)
+        row.text:SetWidth(rowWidth-82); row.detail:SetWidth(rowWidth-82)
+    end
     for i,row in ipairs(panel.rows) do
         local entry=i<=panel.visibleRows and entries[offset+i] or nil
         row.entry=entry
         if entry then
-            local color=entry.alt and "|cffc4a7e7" or (entry.friend or entry.friendUnknown) and "|cff66b3ff" or entry.guild and "|cff40ff40" or "|cffffffff"
+            local color=M.NameColor(entry)
             row.text:SetText(color..entry.name.."|r")
             row.detail:SetText(M.BlockReason(entry.name) or (entry.class or "Class unknown"))
             if entry.name==selectedName then row.selection:Show() else row.selection:Hide() end
@@ -631,8 +666,9 @@ local function install()
         panel.tabs[name]:SetScript("OnLeave",function() GameTooltip:Hide() end)
     end
     panel.scroll=CreateFrame("Slider",nil,panel,"UIPanelScrollBarTemplate")
-    panel.scroll:SetPoint("TOPRIGHT",-25,-132)
-    panel.scroll:SetPoint("BOTTOMRIGHT",-25,76)
+    panel.scroll:SetWidth(16)
+    panel.scroll:SetPoint("TOPRIGHT",-14,-132)
+    panel.scroll:SetPoint("BOTTOMRIGHT",-14,76)
     panel.scroll:SetValueStep(1); panel.scroll:SetObeyStepOnDrag(true)
     panel.scroll:SetScript("OnValueChanged",function(_,value)
         if not panel.adjusting then offset=math.floor(value+0.5); refresh() end

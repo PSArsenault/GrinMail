@@ -1,5 +1,5 @@
 local _, P = ...
-P.VERSION = "1.0.3"
+P.VERSION = "1.0.6"
 local _, _, _, interface = GetBuildInfo()
 P.isForever = interface == 16001
 

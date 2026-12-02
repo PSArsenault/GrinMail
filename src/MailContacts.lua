@@ -7,6 +7,11 @@ P.MailContacts = M
 local panel, search, pending, installed
 local offset, activeTab = 0, "All"
 local selectedName, lastHidden
+local mailboxOpen, rosterTimer=false,nil
+local rosterDirty=false
+local rosterSources={}
+local rosterGeneration=0
+local rosterScans=0
 local diagnostics = {}
 local realmSamples = {}
 local function diagnosticValue(value)
@@ -167,10 +172,10 @@ function M.Entries()
     end
     return result
 end
-function M.Remember(name, source, metadata)
+function M.Remember(name, source, metadata, store)
     name = clean(name)
     if not name then return end
-    local db = M.Store()
+    local db = store or M.Store()
     local key = name:lower()
     local entry = db[key] or {name=name}
     entry[source] = true
@@ -210,13 +215,23 @@ function M.RemoveAlt(name)
     local entry=M.Entries()[name:lower()]
     if entry and entry.alt and entry.guid and P.DB().alts then P.DB().alts[entry.guid]=nil end
 end
-function M.Collect()
+function M.Collect(sources)
     if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
-    M.CacheAlt(); M.RefreshIgnores()
-    diagnostics = {accounts=0, accepted=0, realmUnknown=0, offline=0, region=0, project=0, realm=0, faction=0, unreadable=0, guildRows=0, clubRows=0}
-    realmSamples = {}
+    rosterScans=rosterScans+1
+    local full=not sources
+    if full then M.CacheAlt() end
+    if full or sources.ignore then M.RefreshIgnores() end
+    if full or sources.battle then
+        for _,key in ipairs({"accounts","accepted","realmUnknown","offline","region","project","realm","faction","unreadable"}) do diagnostics[key]=0 end
+        realmSamples = {}
+    end
+    if full or sources.guild then diagnostics.guildRows=0; diagnostics.clubRows=0 end
+    local contactStore=M.Store()
     local localRules = ruleset() or realmRuleset(GetRealmName())
-    if BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendNumGameAccounts and C_BattleNet.GetFriendGameAccountInfo then
+    local realm=clean(GetRealmName())
+    local id=GetRealmID and P.Plain(GetRealmID())
+    local playerFaction=P.Plain(UnitFactionGroup("player"))
+    if (full or sources.battle) and BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendNumGameAccounts and C_BattleNet.GetFriendGameAccountInfo then
         for i=1, BNGetNumFriends() do
             local account=C_BattleNet.GetFriendAccountInfo and C_BattleNet.GetFriendAccountInfo(i)
             local favorite=account and P.Plain(account.isFavorite)
@@ -224,15 +239,15 @@ function M.Collect()
                 local info=C_BattleNet.GetFriendGameAccountInfo(i,j)
                 diagnostics.accounts=diagnostics.accounts+1
                 local remoteRules,conflict
-                if info then remoteRules,conflict=M.RemoteRuleset(info) end
+                if info and P.Plain(info.isOnline) and P.Plain(info.wowProjectID)==WOW_PROJECT_ID
+                    and P.Plain(info.isInCurrentRegion) and P.Plain(info.factionName)==playerFaction then
+                    remoteRules,conflict=M.RemoteRuleset(info)
+                end
                 local sameRealm=remoteRules and localRules and remoteRules==localRules
-                local realm=clean(GetRealmName())
-                local id=GetRealmID and P.Plain(GetRealmID())
                 if not remoteRules and info and not conflict then
                     sameRealm=(realm and clean(info.realmName)==realm) or (id and id~=0 and P.Plain(info.realmID)==id)
                 end
                 local unknownRealm=not remoteRules and not sameRealm
-                local playerFaction=P.Plain(UnitFactionGroup("player"))
                 local reason
                 if not info or not P.Plain(info.isOnline) then reason="offline"
                 elseif P.Plain(info.wowProjectID)~=WOW_PROJECT_ID then reason="project"
@@ -251,9 +266,9 @@ function M.Collect()
                 if info and (not reason or reason=="realm") then
                     M.Remember(info.characterName,sameRealm and "friend" or "friendUnknown",
                         {bnet=true,class=className(info),ruleset=remoteRules,
-                         favorite=favorite})
+                         favorite=favorite},contactStore)
                     local name=clean(info.characterName)
-                    if name then M.Store()[name:lower()].sameRealm=sameRealm and true or false end
+                    if name then contactStore[name:lower()].sameRealm=sameRealm and true or false end
                 end
                 if reason then
                     diagnostics[reason]=diagnostics[reason]+1
@@ -262,20 +277,20 @@ function M.Collect()
             end
         end
     end
-    if C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
+    if (full or sources.friend) and C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
         for i = 1, C_FriendList.GetNumFriends() do
             local info = C_FriendList.GetFriendInfoByIndex(i)
-            if info then M.Remember(info.name, "friend", {class=className(info)}) end
+            if info then M.Remember(info.name, "friend", {class=className(info)},contactStore) end
         end
     end
-    if GetNumGuildMembers and GetGuildRosterInfo then
+    if (full or sources.guild) and GetNumGuildMembers and GetGuildRosterInfo then
         for i = 1, GetNumGuildMembers() do
             diagnostics.guildRows=diagnostics.guildRows+1
             local name,_,_,_,class=GetGuildRosterInfo(i)
-            M.Remember(name,"guild",{class=class})
+            M.Remember(name,"guild",{class=class},contactStore)
         end
     end
-    if C_Club and C_Club.GetGuildClubId and C_Club.GetClubMembers and C_Club.GetMemberInfo then
+    if (full or sources.guild) and C_Club and C_Club.GetGuildClubId and C_Club.GetClubMembers and C_Club.GetMemberInfo then
         local ok, club=pcall(C_Club.GetGuildClubId)
         club=ok and P.Plain(club)
         if club then
@@ -286,7 +301,7 @@ function M.Collect()
                     member=P.Plain(member)
                     if member then
                         local found, info=pcall(C_Club.GetMemberInfo,club,member)
-                        if found and info then M.Remember(info.name,"guild",{class=className(info)}) end
+                        if found and info then M.Remember(info.name,"guild",{class=className(info)},contactStore) end
                     end
                 end
             end
@@ -304,6 +319,7 @@ function M.Status()
     P.Say("Mail contacts loaded; scope="..M.Scope().."; cached friends="..friends.."; guild="..guild.."; recent="..recent
         .."; Battle.net friends="..tostring(BNGetNumFriends and BNGetNumFriends() or 0))
     P.Say("Visible contacts="..#M.List("").."; visible friends="..#M.List("","Friends")..". Cached counts include filtered contacts.")
+    P.Say("Roster scans this session="..rosterScans.."; mailbox open="..tostring(mailboxOpen))
     local parts={"ruleset="..(ruleset() or "unknown")}
     for _, key in ipairs({"accounts","accepted","realmUnknown","offline","project","region","realm","faction","unreadable","guildRows","clubRows"}) do
         parts[#parts+1]=key.."="..tostring(diagnostics[key] or 0)
@@ -749,19 +765,60 @@ local function install()
 end
 local frame=CreateFrame("Frame")
 M.Events=frame
-for _, event in ipairs({"IGNORELIST_UPDATE","MAIL_SHOW","MAIL_CLOSED","MAIL_SEND_SUCCESS","MAIL_FAILED","PLAYER_REGEN_DISABLED","PLAYER_LOGIN","PLAYER_ENTERING_WORLD","BN_FRIEND_INFO_CHANGED","BN_FRIEND_ACCOUNT_ONLINE","FRIENDLIST_UPDATE","GUILD_ROSTER_UPDATE","CLUB_ADDED","CLUB_MEMBER_ADDED","CLUB_MEMBER_UPDATED"}) do frame:RegisterEvent(event) end
+local function cancelRosterRefresh()
+    rosterGeneration=rosterGeneration+1
+    if rosterTimer then rosterTimer:Cancel(); rosterTimer=nil end
+end
+local function scheduleRosterRefresh(source)
+    if source then rosterSources[source]=true
+    elseif not rosterDirty then rosterSources.all=true end
+    rosterDirty=true
+    if rosterTimer or InCombatLockdown() then return end
+    if C_Timer and C_Timer.NewTimer then
+        local generation=rosterGeneration
+        rosterTimer=C_Timer.NewTimer(mailboxOpen and 1 or 30,function()
+            if generation~=rosterGeneration then return end
+            rosterTimer=nil
+            if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
+            rosterDirty=false
+            local sources=rosterSources; rosterSources={}
+            M.Collect(not sources.all and sources or nil)
+            if mailboxOpen and panel and panel:IsShown() then refresh() end
+        end)
+    else
+        if not mailboxOpen then return end
+        rosterDirty=false
+        local sources=rosterSources; rosterSources={}
+        M.Collect(not sources.all and sources or nil); if panel and panel:IsShown() then refresh() end
+    end
+end
+for _, event in ipairs({"IGNORELIST_UPDATE","MAIL_SHOW","MAIL_CLOSED","MAIL_SEND_SUCCESS","MAIL_FAILED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_LOGIN","PLAYER_ENTERING_WORLD","BN_FRIEND_INFO_CHANGED","BN_FRIEND_ACCOUNT_ONLINE","FRIENDLIST_UPDATE","GUILD_ROSTER_UPDATE","CLUB_ADDED","CLUB_MEMBER_ADDED","CLUB_MEMBER_UPDATED"}) do frame:RegisterEvent(event) end
 frame:SetScript("OnEvent",function(_,event)
     if event=="PLAYER_LOGIN" then
         activeTab="All"; offset=0; selectedName=nil
-        M.CacheAlt(true)
+        M.CacheAlt(true); M.Collect()
+        if panel and panel:IsShown() then refresh() end
+        return
     end
     if event=="MAIL_SHOW" then
+        mailboxOpen=true; cancelRosterRefresh(); rosterDirty=false; rosterSources={}
         install(); installAutocomplete(); M.Collect(); refresh()
         requestRoster()
     elseif event=="MAIL_SEND_SUCCESS" then
         if pending then M.Remember(pending,"recent") end
         pending=nil
-    elseif event=="MAIL_CLOSED" or event=="MAIL_FAILED" then pending=nil
-    elseif event=="PLAYER_REGEN_DISABLED" then if panel then panel:Hide() end
-    else M.Collect(); if panel and panel:IsShown() then refresh() end end
+    elseif event=="MAIL_CLOSED" then
+        pending=nil; mailboxOpen=false; cancelRosterRefresh()
+        if rosterDirty then scheduleRosterRefresh() end
+    elseif event=="MAIL_FAILED" then pending=nil
+    elseif event=="PLAYER_REGEN_DISABLED" then
+        cancelRosterRefresh(); if panel then panel:Hide() end
+    elseif event=="PLAYER_REGEN_ENABLED" then
+        if rosterDirty then scheduleRosterRefresh() end
+    elseif event=="PLAYER_ENTERING_WORLD" then
+        M.CacheAlt(); scheduleRosterRefresh()
+    elseif event=="BN_FRIEND_INFO_CHANGED" or event=="BN_FRIEND_ACCOUNT_ONLINE" then scheduleRosterRefresh("battle")
+    elseif event=="FRIENDLIST_UPDATE" then scheduleRosterRefresh("friend")
+    elseif event=="IGNORELIST_UPDATE" then scheduleRosterRefresh("ignore")
+    else scheduleRosterRefresh("guild") end
 end)

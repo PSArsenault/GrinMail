@@ -17,10 +17,13 @@ Python 3 is required. The tests also require Lupa with its Lua 5.1 runtime (`pyt
 ```sh
 python test_core.py
 python test_mail.py
+python benchmark_scans.py
 python build.py
 ```
 
 The build creates `dist/GrinMail-<version>.zip` containing only the six release files. Tests use mock game APIs; they do not operate a game client or replace in-game verification.
+
+The benchmark simulates Battle.net updates with 180 friends and 500 guildmates and checks that unchanged roster sources are not queried. Its elapsed time is an offline comparison, not an in-game CPU measurement.
 
 ## Bug reports
 

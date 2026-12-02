@@ -8,6 +8,7 @@
 !/build.py
 !/test_core.py
 !/test_mail.py
+!/benchmark_scans.py
 !/src/
 /src/*
 !/src/Core.lua

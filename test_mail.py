@@ -69,7 +69,7 @@ end
 GetNumGuildMembers=function() return 0 end
 C_Club={GetGuildClubId=function() return 10 end,GetClubMembers=function() return {1} end,
  GetMemberInfo=function() return {name="Community Guildmate"} end}
-event("CLUB_MEMBER_UPDATED")
+event("MAIL_SHOW"); event("CLUB_MEMBER_UPDATED")
 assert(M.Scope()=="realmID:123:Horde")
 assert(#M.List("ID Friend")==1 and #M.List("Wrong ID")==0)
 assert(#M.List("Community Guildmate")==1)
@@ -319,6 +319,39 @@ assert(M.KnownAltAllowed("Grin Bank"))
 db.alts.normal.faction="Alliance"; assert(not M.KnownAltAllowed("Grin Bank"))
 db.alts.normal.faction="Horde"; db.alts.normal.region=2; assert(not M.KnownAltAllowed("Grin Bank"))
 assert(#M.Complete(function() error("Native provider must never run") end,"Gr",6,2,true)==0)
+''')
+lua.execute('''
+-- Event storms allocate one timer; background scans still learn recently online contacts.
+event("MAIL_CLOSED")
+local realCollect=M.Collect
+local scans=0; M.Collect=function() scans=scans+1 end
+for i=1,1000 do event("BN_FRIEND_INFO_CHANGED"); event("GUILD_ROSTER_UPDATE") end
+assert(scans==0)
+local timers={}
+C_Timer={NewTimer=function(delay,callback)
+ local t={delay=delay,callback=callback,Cancel=function(self) self.cancelled=true end}
+ timers[#timers+1]=t; return t
+end}
+event("MAIL_SHOW"); assert(scans==1)
+for i=1,1000 do event("BN_FRIEND_INFO_CHANGED") end
+assert(#timers==1 and scans==1)
+timers[1].callback(); assert(scans==2)
+event("GUILD_ROSTER_UPDATE"); assert(#timers==2)
+event("MAIL_CLOSED"); assert(timers[2].cancelled)
+timers[2].callback(); assert(scans==2)
+assert(#timers==3 and timers[3].delay==30)
+for i=1,2000 do event("BN_FRIEND_INFO_CHANGED") end
+assert(#timers==3 and scans==2)
+timers[3].callback(); assert(scans==3)
+-- A new burst gets one more window; no timer reschedules itself while idle.
+assert(#timers==3)
+event("GUILD_ROSTER_UPDATE"); assert(#timers==4)
+combat=true; event("PLAYER_REGEN_DISABLED"); assert(timers[4].cancelled)
+event("BN_FRIEND_INFO_CHANGED"); assert(#timers==4)
+combat=false; event("PLAYER_REGEN_ENABLED"); assert(#timers==5)
+event("MAIL_SHOW"); assert(scans==4 and timers[5].cancelled)
+timers[5].callback(); assert(scans==4)
+M.Collect=realCollect
 ''')
 lua.execute('P={isForever=false}; assert(loadstring(...))("Grinikth",P); assert(P.MailContacts==nil)', (ROOT/'src/MailContacts.lua').read_text(encoding='utf-8'))
 print('PASS: contact merge/search, faction isolation, Battle.net realm filtering, manual selection, combat guard, successful-only history, failed/cancelled send, Retail gate')

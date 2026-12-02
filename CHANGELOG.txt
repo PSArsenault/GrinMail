@@ -1,3 +1,17 @@
+1.0.6 - 2026-12-01
+Refresh only changed roster sources in background batches. Reuse scan identity
+and contact store; skip ruleset parsing for rejected project/faction accounts.
+Background discovery cadence and full mailbox-open refresh remain unchanged.
+
+1.0.5 - 2026-12-01
+Restore background contact discovery with event-driven 30-second batching,
+one-second batching while mailing, and deferred refresh after combat.
+
+1.0.4 - 2026-12-01
+Stop full roster scans on social events while the mailbox is closed. Coalesce open
+mailbox event bursts into one timer; cancel pending work on close/combat.
+Add session roster scan count to status diagnostics.
+
 1.0.3 - 2026-12-01
 Selecting a contact updates To without closing GrinMail or moving focus to Subject.
 

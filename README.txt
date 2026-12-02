@@ -1,4 +1,4 @@
-GrinMail 1.0.3
+GrinMail 1.0.6
 
 A standalone mail contact helper for World of Warcraft: Forever (interface 16001).
 No required addon dependencies. English interface.
@@ -77,6 +77,13 @@ Other Grinikth settings and modules remain independent. Do not use GrinMail with
 Grinikth 2.1.33 or earlier, which would load duplicate mail interfaces.
 
 PRIVACY AND BEHAVIOR
+Roster data is refreshed at login and when opening the mailbox. Social changes
+while closed are grouped into a single scan after 30 seconds; while open the delay
+is one second. No repeating scan runs when social data is idle. Combat defers work
+until afterward. Each batch reads only the changed sources (Battle.net, character
+friends, guild or ignores), while mailbox opening refreshes all sources.
+Very short sessions or unavailable API data can still be missed.
+/grinmail status explicitly refreshes data and reports the scan count.
 Contacts are stored locally in GrinMailDB. No analytics, external communication,
 automatic mail sending, item attachment or confirmation acceptance.
 User performs every send. The addon only supplies recipient suggestions.

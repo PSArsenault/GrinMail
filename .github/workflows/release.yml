@@ -1,0 +1,58 @@
+name: Validate and publish
+on:
+  pull_request:
+  push:
+    branches: [main, alpha, beta]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install lupa==2.6
+      - run: python test_core.py
+      - run: python test_mail.py
+      - run: python benchmark_scans.py
+      - run: python test_release.py
+      - run: python build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-package
+          path: dist/GrinMail-*.zip
+  publish:
+    needs: validate
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/alpha' || github.ref == 'refs/heads/beta' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and upload to CurseForge
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_SERIAL: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: python release.py --ref "$RELEASE_REF" --serial "$RELEASE_SERIAL" --upload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published-package
+          path: dist/GrinMail-*.zip

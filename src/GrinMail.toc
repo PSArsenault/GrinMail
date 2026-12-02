@@ -3,7 +3,7 @@
 ## IconTexture: Interface\MailFrame\Mail-Icon
 ## Author: Grinikth
 ## X-Curse-Project-ID: 1844707
-## Version: 1.0.6
+## Version: 1.0.7
 ## Notes: Mail recipient autocomplete, friends, guild contacts and recent recipients. /grinmail
 ## SavedVariables: GrinMailDB
 ## OptionalDeps: Grinikth

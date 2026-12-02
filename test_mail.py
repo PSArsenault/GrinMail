@@ -16,6 +16,9 @@ function CreateFrame(kind,name,parent)
  local w={scripts={},shown=true,text=""}
  if name then frames[name]=w end
  local methods={SetScript=function(s,k,v) s.scripts[k]=v end,
+ SetSize=function(s,w,h) s.width=w; s.height=h end,
+ SetWidth=function(s,w) s.width=w end, GetWidth=function(s) return rawget(s,"width") end,
+ GetHeight=function(s) return rawget(s,"height") end,
  GetFrameLevel=function() return 1 end,
  SetMinMaxValues=function(s,lo,hi) s.min=lo; s.max=hi end,
  SetValue=function(s,v) s.value=v; if s.scripts.OnValueChanged then s.scripts.OnValueChanged(s,v) end end,
@@ -132,6 +135,7 @@ local source=function(text,limit,cursor,full,include,exclude)
  return native
 end
 SendMailNameEditBox.autoCompleteSource=source
+function AutoComplete_UpdateResults() end
 event("MAIL_SHOW")
 local wrapper=SendMailNameEditBox.autoCompleteSource
 assert(wrapper~=source)
@@ -139,6 +143,24 @@ event("MAIL_SHOW"); assert(SendMailNameEditBox.autoCompleteSource==wrapper)
 local matches=wrapper("Ali",6,3,true,123,456)
 assert(#matches==2 and matches[1].name==native[1].name and matches[2].name=="Alina Surname")
 assert(#native==1 and calls==0)
+assert(hooks.AutoComplete_UpdateResults==M.ColorAutocomplete)
+assert(M.NameColor({alt=true,friend=true,guild=true})=="|cffc4a7e7")
+assert(M.NameColor({friend=true,guild=true})=="|cff66b3ff")
+assert(M.NameColor({guild=true})=="|cff40ff40")
+assert(M.NameColor({recent=true})=="|cffffffff")
+AutoCompleteButton1=CreateFrame(); AutoCompleteButton2=CreateFrame()
+AutoCompleteButton1.nameInfo=matches[1]
+M.ColorAutocomplete({parent=SendMailNameEditBox},matches)
+assert(AutoCompleteButton1:GetText()==matches[1].grinMailColor.."Alice Surname|r")
+assert(AutoCompleteButton1.nameInfo.name=="Alice Surname")
+AutoCompleteButton1:SetText("Chat unchanged")
+M.ColorAutocomplete({parent=CreateFrame()},matches)
+assert(AutoCompleteButton1:GetText()=="Chat unchanged")
+AUTOCOMPLETE_MAX_BUTTONS=2
+AutoCompleteButton2:SetText("...")
+M.ColorAutocomplete({parent=SendMailNameEditBox},{matches[1],matches[2],matches[1]})
+assert(AutoCompleteButton2:GetText()=="...")
+AUTOCOMPLETE_MAX_BUTTONS=5
 assert(#wrapper("Ali",1,3,true,123,456)==1)
 assert(#M.Complete(nil,"Surname",6,7,true)==0)
 assert(#M.Complete(nil,"Alice Surname",6,13,false)==0)
@@ -177,6 +199,9 @@ view.tabs.Friends.scripts.OnClick()
 assert(view.tabs.Friends.disabled)
 -- Locate search via the shared UI's mock frame list is unnecessary: tabs already filter.
 assert(view.scroll.max>=22)
+assert(view.scroll:IsShown() and view.scroll:GetWidth()==16)
+assert(view.rows[1]:GetWidth()==view:GetWidth()-60)
+assert(view.rows[1].text:GetWidth()+82==view.rows[1]:GetWidth())
 view.scroll:SetValue(view.scroll.max)
 assert(view.rows[view.visibleRows].entry~=nil)
 local last=view.rows[view.visibleRows].entry.name
@@ -186,6 +211,8 @@ view.tabs.Favorites.scripts.OnClick()
 assert(#M.List("","Favorites")>0)
 view.tabs.Guild.scripts.OnClick()
 assert(view.tabs.Guild.disabled and view.scroll.value==0)
+assert(not view.scroll:IsShown())
+assert(view.rows[1]:GetWidth()==view:GetWidth()-28)
 assert(#M.List("Status Friend","Guild")==0)
 C_Club=C_Club or {}; combat=true; C_Club.GetClubMembers=function() error("must not inspect restricted roster") end
 M.Collect(); combat=false
@@ -352,6 +379,23 @@ combat=false; event("PLAYER_REGEN_ENABLED"); assert(#timers==5)
 event("MAIL_SHOW"); assert(scans==4 and timers[5].cancelled)
 timers[5].callback(); assert(scans==4)
 M.Collect=realCollect
+''')
+lua.execute('''
+local oldName=UnitNameUnmodified
+UnitNameUnmodified=function() return "Selftest","Current" end
+for _,source in ipairs({"guild","friend","recent","saved"}) do M.Remember("Selftest Current",source) end
+M.Remember("Selftest Other","guild")
+for _,category in ipairs({"All","Friends","Guild","Recent","Favorites","Alts"}) do
+ assert(#M.List("Selftest Current",category)==0)
+end
+local results=M.Complete(nil,"Selftest",10,8,true)
+assert(#results==1 and results[1].name=="Selftest Other")
+SendMailNameEditBox:SetText("Keep Recipient")
+M.Select("selftest current"); assert(SendMailNameEditBox:GetText()=="Keep Recipient")
+-- Switching characters must make the previous character eligible again.
+UnitNameUnmodified=function() return "Selftest","Other" end
+assert(#M.List("Selftest Current")==1 and #M.List("Selftest Other")==0)
+UnitNameUnmodified=oldName
 ''')
 lua.execute('P={isForever=false}; assert(loadstring(...))("Grinikth",P); assert(P.MailContacts==nil)', (ROOT/'src/MailContacts.lua').read_text(encoding='utf-8'))
 print('PASS: contact merge/search, faction isolation, Battle.net realm filtering, manual selection, combat guard, successful-only history, failed/cancelled send, Retail gate')

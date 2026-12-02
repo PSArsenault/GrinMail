@@ -1,3 +1,11 @@
+1.0.8 - 2026-12-02
+Exclude the current character's full name from contacts and autocomplete even
+when cached through the guild roster, friends, favorites or recent recipients.
+Match mail autocomplete colors to the contact list: lavender alts, blue friends,
+green guildmates and white other contacts. Keep recipient values free of color codes.
+Use a dedicated scrollbar lane and keep contact text clear of favorite buttons.
+Expand row backgrounds and content to the right margin when scrolling is unneeded.
+
 1.0.7 - 2026-12-01
 Stable release of the roster performance improvements introduced in 1.0.4-1.0.6.
 Compared with 1.0.3, social updates are batched for 30 seconds in the background

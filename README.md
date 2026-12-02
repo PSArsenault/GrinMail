@@ -6,7 +6,7 @@ Search friends, guildmates, alts and recent recipients; pin favorites and hide u
 
 ## Downloads
 
-Install packaged releases from [CurseForge](https://www.curseforge.com/wow/addons/grinmail). The initial release is awaiting moderation.
+Install packaged releases from [CurseForge](https://www.curseforge.com/wow/addons/grinmail). Stable, beta and alpha channels are available; see [RELEASING.md](RELEASING.md) for the publishing workflow.
 
 See [README.txt](README.txt) for installation, controls, compatibility and limitations, and [CHANGELOG.txt](CHANGELOG.txt) for release notes.
 

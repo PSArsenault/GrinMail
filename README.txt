@@ -1,4 +1,4 @@
-GrinMail 1.0.6
+GrinMail 1.0.7
 
 A standalone mail contact helper for World of Warcraft: Forever (interface 16001).
 No required addon dependencies. English interface.

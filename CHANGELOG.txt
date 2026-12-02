@@ -1,3 +1,14 @@
+1.0.7 - 2026-12-01
+Stable release of the roster performance improvements introduced in 1.0.4-1.0.6.
+Compared with 1.0.3, social updates are batched for 30 seconds in the background
+or one second while mailing, and only changed roster sources are scanned.
+Full refresh still runs on login and mailbox opening. Pending work resumes after
+combat; contact discovery remains active with the contacts window closed.
+Reuse scan identity and storage to reduce repeated work and temporary allocations.
+Add roster scan diagnostics and automated regression/package checks.
+No contact UI or filtering changes; same addon behavior as the 1.0.7 alpha/beta.
+Automatic alpha/beta uploads and tagged stable releases now run through GitHub CI.
+
 1.0.6 - 2026-12-01
 Refresh only changed roster sources in background batches. Reuse scan identity
 and contact store; skip ruleset parsing for rejected project/faction accounts.

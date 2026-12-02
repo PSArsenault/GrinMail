@@ -9,6 +9,10 @@
 !/test_core.py
 !/test_mail.py
 !/benchmark_scans.py
+!/.github/
+!/release.py
+!/test_release.py
+!/RELEASING.md
 !/src/
 /src/*
 !/src/Core.lua

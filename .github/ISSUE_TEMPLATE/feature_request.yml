@@ -1,0 +1,43 @@
+{
+  "name": "Feature request",
+  "description": "Suggest an improvement to GrinMail",
+  "labels": [
+    "enhancement",
+    "needs-triage"
+  ],
+  "body": [
+    {
+      "type": "markdown",
+      "attributes": {
+        "value": "Search existing requests first. Describe one improvement and keep personal information out of this public report."
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "problem",
+      "attributes": {
+        "label": "What problem would this solve?"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "solution",
+      "attributes": {
+        "label": "Suggested behavior"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "alternatives",
+      "attributes": {
+        "label": "Alternatives or examples (optional)"
+      }
+    }
+  ]
+}

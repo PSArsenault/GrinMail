@@ -1,0 +1,94 @@
+{
+  "name": "Bug report",
+  "description": "Report a reproducible problem with GrinMail",
+  "labels": [
+    "bug",
+    "needs-triage"
+  ],
+  "body": [
+    {
+      "type": "markdown",
+      "attributes": {
+        "value": "Search existing issues first and add details to a matching report. Reports are public: never upload SavedVariables, contact databases, credentials, or unredacted personal information."
+      }
+    },
+    {
+      "type": "input",
+      "id": "version",
+      "attributes": {
+        "label": "Addon version and release channel",
+        "placeholder": "Exact version; Release, Beta, or Alpha"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "input",
+      "id": "game",
+      "attributes": {
+        "label": "Game version and ruleset"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "context",
+      "attributes": {
+        "label": "Settings and other addons",
+        "description": "Which contact tab or autocomplete action is affected? List other mail/UI addons. Do not include real contact names."
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "steps",
+      "attributes": {
+        "label": "Steps to reproduce",
+        "description": "One problem per report. Explain how often it happens."
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "expected",
+      "attributes": {
+        "label": "Expected behavior"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "actual",
+      "attributes": {
+        "label": "Actual behavior"
+      },
+      "validations": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "id": "evidence",
+      "attributes": {
+        "label": "Lua error or redacted screenshot (optional)",
+        "description": "Paste the full error if available. Remove names, BattleTags and mail contents; do not upload SavedVariables."
+      }
+    },
+    {
+      "type": "input",
+      "id": "regression",
+      "attributes": {
+        "label": "Last working version (if known)"
+      }
+    }
+  ]
+}

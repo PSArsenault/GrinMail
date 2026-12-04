@@ -27,8 +27,12 @@ The benchmark simulates Battle.net updates with 180 friends and 500 guildmates a
 
 ## Bug reports
 
-Use GitHub Issues or CurseForge comments. Include addon and game versions, ruleset, other mail/UI addons, reproduction steps, expected/actual results and any Lua error. Remove private names, BattleTags and mail contents. Do not upload SavedVariables or contact databases.
+Use GitHub Issues for actionable reports; CurseForge comments are for casual feedback. Include addon and game versions, ruleset, other mail/UI addons, reproduction steps, expected/actual results and any Lua error. Remove private names, BattleTags and mail contents. Do not upload SavedVariables or contact databases.
 
 ## License
 
 Copyright (c) 2026 Grinikth. All Rights Reserved. Source is public for inspection; publication does not grant redistribution or reuse rights. Personal gameplay use is allowed. See [LICENSE.txt](LICENSE.txt).
+
+## Report a problem or request help
+
+Use the [issue forms](https://github.com/PSArsenault/GrinMail/issues/new/choose) for bugs, feature requests and questions. See [support guidance](.github/SUPPORT.md) for details and privacy precautions. CurseForge comments are for casual feedback.

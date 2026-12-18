@@ -397,5 +397,113 @@ UnitNameUnmodified=function() return "Selftest","Other" end
 assert(#M.List("Selftest Current")==1 and #M.List("Selftest Other")==0)
 UnitNameUnmodified=oldName
 ''')
+lua.execute('''
+-- A previously built list must immediately reflect recipient and identity changes.
+event("MAIL_CLOSED")
+db={}
+realm="PvP"; faction="Horde"
+C_GameRules.IsGameRuleActive=function(rule) return rule==2 end
+local rule="PvP"
+local accountReads=0
+BNGetNumFriends=function() return 2 end
+C_BattleNet.GetFriendNumGameAccounts=function(i) return i end
+C_BattleNet.GetFriendAccountInfo=function()
+ accountReads=accountReads+1
+ return {isFavorite=false}
+end
+C_BattleNet.GetFriendGameAccountInfo=function(i,j)
+ return {isOnline=true,wowProjectID=i==1 and 1 or 99,isInCurrentRegion=true,factionName="Horde",
+         characterName="Cached Friend "..j,realmName=rule}
+end
+M.Collect({battle=true})
+assert(accountReads==1 and #M.List("Cached Friend")==2)
+assert(#M.Complete(nil,"Cached",6,6,true)==2)
+rule="Normal"; M.Collect({battle=true})
+assert(#M.List("Cached Friend")==0 and #M.Complete(nil,"Cached",6,6,true)==0)
+rule="PvP"; M.Collect({battle=true})
+assert(#M.Complete(nil,"Cached",6,6,true)==2)
+M.Remember("Cached Guild","guild",{class="Mage"})
+assert(#M.List("Mage","Guild")==1)
+M.Remember("Cached Guild","guild",{class="Warrior"})
+assert(#M.List("Mage","Guild")==0)
+M.Remember("Cached Guild","recent")
+assert(M.Complete(nil,"Cached",1,6,true)[1].name=="Cached Guild")
+M.SetFavorite("Cached Friend 2",true)
+assert(M.Complete(nil,"Cached",1,6,true)[1].name=="Cached Friend 2")
+M.SetBlocked("Cached Friend 2",true)
+assert(M.Complete(nil,"Cached",1,6,true)[1].name=="Cached Guild")
+M.ClearHistory("Cached Guild")
+assert(M.Complete(nil,"Cached",1,6,true)[1].name=="Cached Friend 1")
+M.SetBlocked("Cached Friend 2",false)
+assert(M.Complete(nil,"Cached",1,6,true)[1].name=="Cached Friend 2")
+-- Imported keys can differ in case. They must not duplicate or bypass hidden names.
+M.Store()["Cached Guild"]={name="Cached Guild",guild=true}
+M.SetBlocked("Cached Guild",true)
+assert(#M.Complete(nil,"Cached Guild",6,12,true)==0)
+M.SetBlocked("Cached Guild",false)
+assert(#M.Complete(nil,"Cached Guild",6,12,true)==1)
+M.SetFavorite("Cached Guild",true)
+assert(#M.List("Cached Guild","Favorites")==1)
+M.Store()["Old Alias"]={name="Cached Friend 1",friend=true}
+rule="Normal"; M.Collect({battle=true})
+assert(#M.List("Cached Friend 1")==0 and #M.Complete(nil,"Cached Friend 1",6,15,true)==0)
+rule="PvP"; M.Collect({battle=true})
+assert(#M.List("Cached Friend 1")==1)
+-- A matching alt wins over an out-of-scope namesake, regardless of iteration order.
+db.alts={
+ good={name="Shared Alt",guid="good",region=1,ruleset="PvP",faction="Horde",nameFormat=2,alt=true},
+ other={name="Shared Alt",guid="other",region=2,ruleset="PvP",faction="Horde",nameFormat=2,alt=true}}
+M.Remember("Shared Alt","recent")
+assert(#M.List("Shared Alt","Alts")==1)
+M.RemoveAlt("Shared Alt")
+assert(#M.List("Shared Alt")==0 and #M.Complete(nil,"Shared",6,6,true)==0)
+GetCurrentRegion=function() return 2 end
+assert(#M.Complete(nil,"Shared",6,6,true)==1)
+GetCurrentRegion=function() return 1 end
+assert(#M.Complete(nil,"Shared",6,6,true)==0)
+''')
+lua.execute('''
+-- No duplicate scan on zoning, no dropped roster work across chat or combat restrictions.
+local timers={}
+C_Timer.NewTimer=function(delay,callback)
+ local timer={delay=delay,callback=callback,Cancel=function(self) self.cancelled=true end}
+ timers[#timers+1]=timer
+ return timer
+end
+local scans={}
+local collect=M.Collect
+M.Collect=function(sources,...)
+ scans[#scans+1]=sources or {all=true}
+ return collect(sources,...)
+end
+event("PLAYER_LOGIN")
+for i=1,10 do event("PLAYER_ENTERING_WORLD") end
+assert(#scans==1 and #timers==0)
+realm="NewRealm"; event("PLAYER_ENTERING_WORLD")
+assert(#timers==1 and timers[1].delay==30)
+timers[1].callback()
+assert(#scans==2 and scans[2].all)
+event("GUILD_ROSTER_UPDATE")
+combat=true; event("PLAYER_REGEN_DISABLED"); event("BN_FRIEND_INFO_CHANGED")
+combat=false; event("PLAYER_REGEN_ENABLED")
+timers[2].callback(); assert(#scans==2)
+timers[3].callback()
+assert(#scans==3 and scans[3].guild and scans[3].battle and not scans[3].all)
+event("FRIENDLIST_UPDATE")
+InChatMessagingLockdown=function() return true end
+event("MAIL_SHOW")
+assert(#scans==3 and timers[4].cancelled)
+InChatMessagingLockdown=function() return false end
+M.Toggle()
+assert(#scans==4 and scans[4].all and view:IsShown())
+event("IGNORELIST_UPDATE")
+M.Toggle(); M.Toggle()
+assert(#scans==5 and scans[5].ignore and not scans[5].guild and timers[5].cancelled)
+timers[5].callback()
+event("MAIL_CLOSED")
+assert(#scans==5 and #timers==5 and not view:IsShown())
+M.Collect=collect
+''')
+print('PASS: cached suggestions, scope and block changes, roster batching, lockdown recovery and zoning')
 lua.execute('P={isForever=false}; assert(loadstring(...))("Grinikth",P); assert(P.MailContacts==nil)', (ROOT/'src/MailContacts.lua').read_text(encoding='utf-8'))
 print('PASS: contact merge/search, faction isolation, Battle.net realm filtering, manual selection, combat guard, successful-only history, failed/cancelled send, Retail gate')

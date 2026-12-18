@@ -1,3 +1,12 @@
+1.0.9 - 2026-12-17
+GrinMail now reuses the sorted contact list while you scroll, search and type
+recipient names. Closing the mailbox releases that temporary list.
+Changing zones no longer triggers a full roster scan when your character,
+region and ruleset stay the same.
+Keep pending roster updates through combat and chat restrictions.
+Prevent duplicate suggestions from older contact records and show the correct
+alt when characters in different regions or rulesets share a name.
+
 1.0.8 - 2026-12-02
 Exclude the current character's full name from contacts and autocomplete even
 when cached through the guild roster, friends, favorites or recent recipients.

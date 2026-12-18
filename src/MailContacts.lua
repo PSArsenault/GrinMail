@@ -8,12 +8,13 @@ local panel, search, pending, installed
 local offset, activeTab = 0, "All"
 local selectedName, lastHidden
 local mailboxOpen, rosterTimer=false,nil
-local rosterDirty=false
 local rosterSources={}
 local rosterGeneration=0
 local rosterScans=0
+local lastRosterScope, lastRosterRuleset, lastRosterRegion
+-- Session-only index, built on demand and released when the mailbox closes.
+local directory
 local diagnostics = {}
-local realmSamples = {}
 local function diagnosticValue(value)
     value=P.Plain(value)
     if value==nil then return "<unavailable>" end
@@ -27,34 +28,38 @@ end
 local function clean(value)
     value = P.Plain(value)
     if type(value) ~= "string" then return nil end
-    value = value:match("^%s*(.-)%s*$")
+    if value:find("^%s") or value:find("%s$") then
+        value = value:match("^%s*(.-)%s*$")
+    end
     if value == "" or #value > 100 or value:find("[%c|]") then return nil end
     return value
+end
+local function activeRule(id)
+    if id==nil then return nil end
+    local ok,value=pcall(C_GameRules.IsGameRuleActive,id)
+    if ok then return P.Plain(value) end
 end
 local function ruleset()
     local rules = Enum and Enum.GameRule
     if not (rules and C_GameRules and C_GameRules.IsGameRuleActive) then return nil end
     -- All three flags must exist: a missing API is not evidence of Normal.
-    for _, key in ipairs({"HardcoreRuleset","PvPRuleset","RPRuleset"}) do
-        if rules[key] == nil then return nil end
-    end
-    local values = {}
-    for _, key in ipairs({"HardcoreRuleset","PvPRuleset","RPRuleset"}) do
-        local ok, value = pcall(C_GameRules.IsGameRuleActive, rules[key])
-        value = ok and P.Plain(value)
-        if type(value) ~= "boolean" then return nil end
-        values[key] = value
-    end
-    if values.HardcoreRuleset then return "Hardcore" end
-    if values.RPRuleset then return values.PvPRuleset and "RPPvP" or "RP" end
-    return values.PvPRuleset and "PvP" or "Normal"
+    local hardcore=activeRule(rules.HardcoreRuleset)
+    local pvp=activeRule(rules.PvPRuleset)
+    local rp=activeRule(rules.RPRuleset)
+    if type(hardcore)~="boolean" or type(pvp)~="boolean" or type(rp)~="boolean" then return nil end
+    if hardcore then return "Hardcore" end
+    if rp then return pvp and "RPPvP" or "RP" end
+    return pvp and "PvP" or "Normal"
 end
+local realmNames={PVP="PvP",PVE="Normal",NORMAL="Normal",RP="RP",RPPVP="RPPvP",HARDCORE="Hardcore"}
 local function realmRuleset(value)
     value=clean(value)
     if not value then return nil end
     value=value:upper():gsub("%s",""):gsub("%-","")
-    local names={PVP="PvP",PVE="Normal",NORMAL="Normal",RP="RP",RPPVP="RPPvP",HARDCORE="Hardcore"}
-    return names[value] or names[value:match("^CAMWOW[A-Z]+%d+REALM%d+(%a+)$")]
+    return realmNames[value] or realmNames[value:match("^CAMWOW[A-Z]+%d+REALM%d+(%a+)$")]
+end
+local function currentRuleset()
+    return ruleset() or realmRuleset(GetRealmName())
 end
 function M.RemoteRuleset(info)
     local fromRealm=realmRuleset(info.realmName) or realmRuleset(info.realmDisplayName)
@@ -73,8 +78,11 @@ local function className(info)
         if data then return clean(data.className) end
     end
 end
+local function rosterLocked()
+    return InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown())
+end
 local function requestRoster()
-    if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
+    if rosterLocked() then return end
     if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() end
 end
 function M.Scope()
@@ -100,7 +108,7 @@ local function region()
 end
 local function sharedScope()
     local r=region()
-    local rule=ruleset() or realmRuleset(GetRealmName())
+    local rule=currentRuleset()
     local faction=P.Plain(UnitFactionGroup("player"))
     if r and rule and faction then return tostring(r)..":"..rule..":"..faction end
     return M.Scope()
@@ -112,7 +120,7 @@ local function blocks()
 end
 local ignored={}
 function M.RefreshIgnores()
-    if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
+    if rosterLocked() then return end
     if not (C_FriendList and C_FriendList.GetNumIgnores and C_FriendList.GetIgnoreName) then return end
     local ok,count=pcall(C_FriendList.GetNumIgnores)
     count=ok and P.Plain(count)
@@ -124,6 +132,7 @@ function M.RefreshIgnores()
         if name then names[name:lower()]=name end
     end
     ignored=names
+    directory=nil
 end
 function M.BlockReason(name)
     name=clean(name); if not name then return nil end
@@ -134,6 +143,7 @@ end
 function M.SetBlocked(name,enabled)
     name=clean(name); if not name then return end
     blocks()[name:lower()]=enabled and name or nil
+    directory=nil
     if not enabled and lastHidden and lastHidden:lower()==name:lower() then lastHidden=nil end
 end
 function M.PlayerName()
@@ -150,25 +160,50 @@ end
 function M.CacheAlt(login)
     local name=M.PlayerName()
     local guid=UnitGUID and clean(UnitGUID("player"))
-    local rule=ruleset() or realmRuleset(GetRealmName())
+    local rule=currentRuleset()
     local faction=P.Plain(UnitFactionGroup("player"))
     local r=region()
     if not (name and guid and rule and faction and r) then return end
     local db=P.DB(); db.alts=db.alts or {}
     local previous=db.alts[guid]
-    db.alts[guid]={name=name,class=UnitClass and clean(UnitClass("player")),
+    local class=UnitClass and clean(UnitClass("player"))
+    if not login and previous and previous.nameFormat==2 and previous.name==name and previous.class==class
+        and previous.region==r and previous.faction==faction and previous.ruleset==rule and previous.lastLogin then return end
+    directory=nil
+    db.alts[guid]={name=name,class=class,
         ruleset=rule,faction=faction,region=r,guid=guid,alt=true,localContact=true,
         nameFormat=2,lastLogin=login and GetServerTime() or previous and previous.lastLogin or GetServerTime()}
 end
-function M.Entries()
-    local result={}
-    for key,entry in pairs(M.Store()) do result[key]=entry end
-    local current=ruleset() or realmRuleset(GetRealmName())
-    local guid=UnitGUID and P.Plain(UnitGUID("player"))
+-- A matching full name wins if another character with that name is out of scope.
+-- False denotes a known alt whose name must also be excluded from social results.
+local function indexAlts(current,playerRegion,faction)
+    local alts={}
     for _,alt in pairs(P.DB().alts or {}) do
-        if alt.nameFormat==2 and alt.guid~=guid and alt.region==region() and alt.ruleset==current
-            and alt.faction==P.Plain(UnitFactionGroup("player")) then
-            local key=alt.name:lower(); local entry={}
+        if alt.nameFormat==2 then
+            local key=alt.name:lower()
+            if alt.region==playerRegion and alt.ruleset==current and alt.faction==faction then
+                alts[key]=alt
+            elseif not alts[key] then
+                alts[key]=false
+            end
+        end
+    end
+    return alts
+end
+local function mergeEntries(store,alts,guid,selfName)
+    local result={}
+    -- Legacy imports may carry a differently cased key. Always filter and
+    -- deduplicate on the address that would actually be entered in To.
+    for key,entry in pairs(store) do
+        local name=clean(entry.name)
+        if name then
+            local address=name:lower()
+            if key==address or not result[address] then result[address]=entry end
+        end
+    end
+    for key,alt in pairs(alts) do
+        if alt and alt.guid~=guid then
+            local entry={}
             for k,v in pairs(result[key] or {}) do entry[k]=v end
             for k,v in pairs(alt) do entry[k]=v end
             result[key]=entry
@@ -176,111 +211,134 @@ function M.Entries()
     end
     -- The current character may also be cached as a guildmate, friend or recent.
     -- Exclude only their full address; keep other characters sharing a first name.
-    local selfName=M.PlayerName()
     if selfName then result[selfName:lower()]=nil end
     return result
 end
-function M.Remember(name, source, metadata, store)
+function M.Remember(name, source, metadata, store, now)
     name = clean(name)
     if not name then return end
     local db = store or M.Store()
     local key = name:lower()
     local entry = db[key] or {name=name}
+    local class=metadata and clean(metadata.class)
+    local battle=metadata and metadata.bnet
+    local isLocal=not battle and (source=="friend" or source=="guild" or source=="recent")
+    -- Updating the last-seen timestamp alone does not change the list.
+    local newSource=not entry[source] and not (battle and source=="friendUnknown" and metadata.ruleset)
+    if directory and (newSource or source=="recent" or (isLocal and not entry.localContact)
+        or (class and class~=entry.class)) then
+        directory=nil
+    end
     entry[source] = true
-    if source=="friend" or source=="guild" or source=="recent" then
-        if not (metadata and metadata.bnet) then entry.localContact=true end
+    if isLocal then entry.localContact=true end
+    if class then entry.class=class end
+    if battle then
+        local sameRealm=metadata.sameRealm or false
+        local favorite=entry.favoriteOverride==nil and metadata.favorite==true
+        if not entry.bnet or entry.ruleset~=metadata.ruleset or entry.sameRealm~=sameRealm
+            or (favorite and not entry.saved) then directory=nil end
+        entry.bnet=true
+        entry.ruleset=metadata.ruleset
+        entry.friendUnknown=metadata.ruleset==nil or nil
+        entry.sameRealm=sameRealm
+        if favorite then entry.saved=true end
     end
-    if metadata then
-        entry.class=clean(metadata.class) or entry.class
-        if metadata.bnet then
-            entry.bnet=true
-            entry.ruleset=metadata.ruleset
-            entry.friendUnknown=metadata.ruleset==nil or nil
-            if entry.favoriteOverride==nil and metadata.favorite==true then entry.saved=true end
-        end
-    end
-    entry.seen = GetServerTime()
+    entry.seen = now or GetServerTime()
     if source == "recent" then entry.sent = entry.seen end
     db[key] = entry
+    return entry
 end
 function M.SetFavorite(name, enabled)
     name=clean(name); if not name then return end
     local entry=M.Store()[name:lower()]
     if not entry and M.Entries()[name:lower()] then
-        M.Remember(name,"saved"); entry=M.Store()[name:lower()]
+        entry=M.Remember(name,"saved")
     end
-    if entry then entry.saved=enabled or nil; entry.favoriteOverride=not not enabled end
+    if entry then
+        entry.saved=enabled or nil
+        entry.favoriteOverride=not not enabled
+        directory=nil
+    end
 end
 function M.ClearHistory(name)
     name=clean(name); if not name then return end
     local entry=M.Store()[name:lower()]
     if not entry then return end
     entry.recent=nil; entry.sent=nil
+    directory=nil
     if not (entry.saved or entry.friend or entry.friendUnknown or entry.guild) then M.Store()[name:lower()]=nil end
 end
 function M.RemoveAlt(name)
     name=clean(name); if not name then return end
     local entry=M.Entries()[name:lower()]
-    if entry and entry.alt and entry.guid and P.DB().alts then P.DB().alts[entry.guid]=nil end
+    if entry and entry.alt and entry.guid and P.DB().alts then
+        P.DB().alts[entry.guid]=nil
+        directory=nil
+    end
 end
-function M.Collect(sources)
-    if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
+local function accountExclusion(info,playerFaction)
+    if not info or not P.Plain(info.isOnline) then return "offline" end
+    if P.Plain(info.wowProjectID)~=WOW_PROJECT_ID then return "project" end
+    if not P.Plain(info.isInCurrentRegion) then return "region" end
+    if not playerFaction or P.Plain(info.factionName)~=playerFaction then return "faction" end
+end
+local function recordRealmSample(samples,info,remoteRules,conflict,readableName)
+    local sample="ruleset="..(remoteRules or (conflict and "conflicting evidence" or "unknown"))
+        .."; realm="..diagnosticValue(info.realmName).."; display="..diagnosticValue(info.realmDisplayName)
+        .."; id="..diagnosticValue(info.realmID).."; faction="..diagnosticValue(info.factionName)
+        .."; readableName="..tostring(readableName)
+    samples[sample]=(samples[sample] or 0)+1
+end
+function M.Collect(sources,login,realmSamples)
+    if rosterLocked() then return end
     rosterScans=rosterScans+1
     local full=not sources
-    if full then M.CacheAlt() end
+    if full then
+        M.CacheAlt(login)
+        lastRosterScope,lastRosterRuleset,lastRosterRegion=M.Scope(),currentRuleset(),region()
+    end
     if full or sources.ignore then M.RefreshIgnores() end
     if full or sources.battle then
         for _,key in ipairs({"accounts","accepted","realmUnknown","offline","region","project","realm","faction","unreadable"}) do diagnostics[key]=0 end
-        realmSamples = {}
     end
     if full or sources.guild then diagnostics.guildRows=0; diagnostics.clubRows=0 end
     local contactStore=M.Store()
-    local localRules = ruleset() or realmRuleset(GetRealmName())
-    local realm=clean(GetRealmName())
-    local id=GetRealmID and P.Plain(GetRealmID())
-    local playerFaction=P.Plain(UnitFactionGroup("player"))
+    local now=GetServerTime()
     if (full or sources.battle) and BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendNumGameAccounts and C_BattleNet.GetFriendGameAccountInfo then
+        local localRules=currentRuleset()
+        local realm=clean(GetRealmName())
+        local id=GetRealmID and P.Plain(GetRealmID())
+        local playerFaction=P.Plain(UnitFactionGroup("player"))
         for i=1, BNGetNumFriends() do
-            local account=C_BattleNet.GetFriendAccountInfo and C_BattleNet.GetFriendAccountInfo(i)
-            local favorite=account and P.Plain(account.isFavorite)
+            local favorite
             for j=1, C_BattleNet.GetFriendNumGameAccounts(i) do
                 local info=C_BattleNet.GetFriendGameAccountInfo(i,j)
                 diagnostics.accounts=diagnostics.accounts+1
-                local remoteRules,conflict
-                if info and P.Plain(info.isOnline) and P.Plain(info.wowProjectID)==WOW_PROJECT_ID
-                    and P.Plain(info.isInCurrentRegion) and P.Plain(info.factionName)==playerFaction then
-                    remoteRules,conflict=M.RemoteRuleset(info)
-                end
-                local sameRealm=remoteRules and localRules and remoteRules==localRules
-                if not remoteRules and info and not conflict then
-                    sameRealm=(realm and clean(info.realmName)==realm) or (id and id~=0 and P.Plain(info.realmID)==id)
-                end
-                local unknownRealm=not remoteRules and not sameRealm
-                local reason
-                if not info or not P.Plain(info.isOnline) then reason="offline"
-                elseif P.Plain(info.wowProjectID)~=WOW_PROJECT_ID then reason="project"
-                elseif not P.Plain(info.isInCurrentRegion) then reason="region"
-                elseif not playerFaction or P.Plain(info.factionName)~=playerFaction then reason="faction"
-                elseif not sameRealm then reason="realm"
-                elseif not clean(info.characterName) then reason="unreadable" end
-                if reason=="realm" then
-                    local sample="ruleset="..(remoteRules or (conflict and "conflicting evidence" or "unknown"))
-                        .."; realm="..diagnosticValue(info.realmName).."; display="..diagnosticValue(info.realmDisplayName)
-                        .."; id="..diagnosticValue(info.realmID).."; faction="..diagnosticValue(info.factionName)
-                        .."; readableName="..tostring(clean(info.characterName)~=nil)
-                    realmSamples[sample]=(realmSamples[sample] or 0)+1
-                end
-                -- Update known identities even when rejected, so stale cache cannot bypass the filter.
-                if info and (not reason or reason=="realm") then
-                    M.Remember(info.characterName,sameRealm and "friend" or "friendUnknown",
+                local reason=accountExclusion(info,playerFaction)
+                if not reason then
+                    if favorite==nil then
+                        local account=C_BattleNet.GetFriendAccountInfo and C_BattleNet.GetFriendAccountInfo(i)
+                        favorite=account and P.Plain(account.isFavorite)==true or false
+                    end
+                    local remoteRules,conflict=M.RemoteRuleset(info)
+                    local sameRealm=remoteRules and localRules and remoteRules==localRules
+                    if not remoteRules and not conflict then
+                        sameRealm=(realm and clean(info.realmName)==realm) or (id and id~=0 and P.Plain(info.realmID)==id)
+                    end
+                    -- Record mismatches too, so a previously valid name cannot stay visible.
+                    local entry=M.Remember(info.characterName,sameRealm and "friend" or "friendUnknown",
                         {bnet=true,class=className(info),ruleset=remoteRules,
-                         favorite=favorite},contactStore)
-                    local name=clean(info.characterName)
-                    if name then contactStore[name:lower()].sameRealm=sameRealm and true or false end
+                         favorite=favorite,sameRealm=sameRealm},contactStore,now)
+                    if not sameRealm then
+                        reason="realm"
+                        if not remoteRules then diagnostics.realmUnknown=diagnostics.realmUnknown+1 end
+                        if realmSamples then
+                            recordRealmSample(realmSamples,info,remoteRules,conflict,entry~=nil)
+                        end
+                    elseif not entry then reason="unreadable" end
                 end
                 if reason then
                     diagnostics[reason]=diagnostics[reason]+1
-                    if reason=="realm" and unknownRealm then diagnostics.realmUnknown=diagnostics.realmUnknown+1 end
                 else diagnostics.accepted=diagnostics.accepted+1 end
             end
         end
@@ -288,14 +346,16 @@ function M.Collect(sources)
     if (full or sources.friend) and C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
         for i = 1, C_FriendList.GetNumFriends() do
             local info = C_FriendList.GetFriendInfoByIndex(i)
-            if info then M.Remember(info.name, "friend", {class=className(info)},contactStore) end
+            if info then M.Remember(info.name, "friend", {class=className(info)},contactStore,now) end
         end
     end
     if (full or sources.guild) and GetNumGuildMembers and GetGuildRosterInfo then
+        local metadata={}
         for i = 1, GetNumGuildMembers() do
             diagnostics.guildRows=diagnostics.guildRows+1
             local name,_,_,_,class=GetGuildRosterInfo(i)
-            M.Remember(name,"guild",{class=class},contactStore)
+            metadata.class=class
+            M.Remember(name,"guild",metadata,contactStore,now)
         end
     end
     if (full or sources.guild) and C_Club and C_Club.GetGuildClubId and C_Club.GetClubMembers and C_Club.GetMemberInfo then
@@ -309,7 +369,7 @@ function M.Collect(sources)
                     member=P.Plain(member)
                     if member then
                         local found, info=pcall(C_Club.GetMemberInfo,club,member)
-                        if found and info then M.Remember(info.name,"guild",{class=className(info)},contactStore) end
+                        if found and info then M.Remember(info.name,"guild",{class=className(info)},contactStore,now) end
                     end
                 end
             end
@@ -317,7 +377,9 @@ function M.Collect(sources)
     end
 end
 function M.Status()
-    M.Collect()
+    -- Detailed diagnostic strings are only needed for the status command.
+    local realmSamples={}
+    M.Collect(nil,false,realmSamples)
     local friends,guild,recent=0,0,0
     for _,v in pairs(M.Store()) do
         if v.friend or v.friendUnknown then friends=friends+1 end
@@ -327,6 +389,7 @@ function M.Status()
     P.Say("Mail contacts loaded; scope="..M.Scope().."; cached friends="..friends.."; guild="..guild.."; recent="..recent
         .."; Battle.net friends="..tostring(BNGetNumFriends and BNGetNumFriends() or 0))
     P.Say("Visible contacts="..#M.List("").."; visible friends="..#M.List("","Friends")..". Cached counts include filtered contacts.")
+    if not mailboxOpen then directory=nil end
     P.Say("Roster scans this session="..rosterScans.."; mailbox open="..tostring(mailboxOpen))
     local parts={"ruleset="..(ruleset() or "unknown")}
     for _, key in ipairs({"accounts","accepted","realmUnknown","offline","project","region","realm","faction","unreadable","guildRows","clubRows"}) do
@@ -343,53 +406,88 @@ function M.Status()
         P.Say("Rejected ruleset group ("..realmSamples[sample].."): "..sample)
     end
 end
-function M.Eligible(entry)
-    if M.BlockReason(entry.name) then return false end
-    if not M.KnownAltAllowed(entry.name) then return false end
-    local current=ruleset() or realmRuleset(GetRealmName())
+local function matchesRuleset(entry,current)
     if entry.ruleset and current and entry.ruleset~=current then return false end
     if (entry.bnet or entry.friendUnknown) and not entry.localContact then
-        local current=ruleset() or realmRuleset(GetRealmName())
         if entry.ruleset then return current~=nil and current==entry.ruleset end
         return entry.sameRealm==true
     end
     return true
 end
-function M.List(query, category)
-    query = (clean(query) or ""):lower()
-    local result = {}
-    local entries=M.Entries()
-    if category=="Blocked" then
-        entries={}
-        for key,name in pairs(blocks()) do entries[key]={name=name} end
-        for key,name in pairs(ignored) do entries[key]={name=name} end
-    end
-    for _, entry in pairs(entries) do
-        local matchTab=category=="Blocked" or category=="Alts" and entry.alt or not category or category=="All" or category=="Favorites" and entry.saved
-            or category=="Friends" and (entry.friend or entry.friendUnknown)
-            or category=="Guild" and entry.guild or category=="Recent" and entry.recent
-        if matchTab and (category=="Blocked" or M.Eligible(entry)) and (entry.name:lower():find(query,1,true)
-            or (entry.class or ""):lower():find(query,1,true)) then result[#result+1]=entry end
-    end
-    table.sort(result, function(a,b)
-        if not not a.saved ~= not not b.saved then return not not a.saved end
-        if (a.sent or 0) ~= (b.sent or 0) then return (a.sent or 0) > (b.sent or 0) end
-        return a.name:lower() < b.name:lower()
-    end)
-    return result
-end
 -- Compare full names only; first names cannot uniquely identify a character.
 function M.KnownAltAllowed(name)
     name=clean(name); if not name then return false end
-    local known=false
-    local current=ruleset() or realmRuleset(GetRealmName())
-    for _,alt in pairs(P.DB().alts or {}) do
-        if alt.nameFormat==2 and alt.name:lower()==name:lower() then
-            known=true
-            if alt.region==region() and alt.ruleset==current and alt.faction==P.Plain(UnitFactionGroup("player")) then return true end
+    local alts=indexAlts(currentRuleset(),region(),P.Plain(UnitFactionGroup("player")))
+    return alts[name:lower()]~=false
+end
+function M.Eligible(entry)
+    return not M.BlockReason(entry.name) and M.KnownAltAllowed(entry.name) and matchesRuleset(entry,currentRuleset())
+end
+local function visibleContacts()
+    local store=M.Store()
+    local current,playerRegion=currentRuleset(),region()
+    local guid=UnitGUID and P.Plain(UnitGUID("player"))
+    local selfName=M.PlayerName()
+    -- The store identifies the realm/character and faction. Check the other
+    -- identity fields too, even when no roster event has arrived yet.
+    if directory and directory.store==store and directory.ruleset==current
+        and directory.region==playerRegion and directory.guid==guid and directory.selfName==selfName then
+        return directory
+    end
+    local alts=indexAlts(current,playerRegion,P.Plain(UnitFactionGroup("player")))
+    local entries=mergeEntries(store,alts,guid,selfName)
+    local hidden=blocks()
+    local keys={}
+    for key,entry in pairs(entries) do
+        if not ignored[key] and not hidden[key] and alts[key]~=false and matchesRuleset(entry,current) then
+            keys[#keys+1]=key
         end
     end
-    return not known
+    -- The merged keys are lowercase full names. Sort once for both the
+    -- panel and the To field without lowercasing on every comparison.
+    table.sort(keys,function(left,right)
+        local a,b=entries[left],entries[right]
+        if not not a.saved ~= not not b.saved then return not not a.saved end
+        if (a.sent or 0) ~= (b.sent or 0) then return (a.sent or 0) > (b.sent or 0) end
+        return left<right
+    end)
+    directory={store=store,ruleset=current,region=playerRegion,guid=guid,selfName=selfName,entries=entries,keys=keys}
+    return directory
+end
+function M.Entries()
+    return visibleContacts().entries
+end
+local function blockedList(query)
+    local names,result={},{}
+    for key,name in pairs(blocks()) do names[key]=name end
+    for key,name in pairs(ignored) do names[key]=name end
+    for key,name in pairs(names) do
+        if key:find(query,1,true) then
+            result[#result+1]={name=name,reason=ignored[key] and "Social ignore" or "Manually hidden"}
+        end
+    end
+    table.sort(result,function(a,b) return a.name:lower()<b.name:lower() end)
+    return result
+end
+function M.List(query, category)
+    query=(clean(query) or ""):lower()
+    if category=="Blocked" then return blockedList(query) end
+    local contacts=visibleContacts()
+    category=category or "All"
+    if contacts.query==query and contacts.category==category then return contacts.result end
+    local result={}
+    for _,key in ipairs(contacts.keys) do
+        local entry=contacts.entries[key]
+        local matchTab=category=="All" or category=="Alts" and entry.alt or category=="Favorites" and entry.saved
+            or category=="Friends" and (entry.friend or entry.friendUnknown)
+            or category=="Guild" and entry.guild or category=="Recent" and entry.recent
+        if matchTab and (query=="" or key:find(query,1,true) or (entry.class or ""):lower():find(query,1,true)) then
+            result[#result+1]=entry
+        end
+    end
+    -- Keep just the last view so scrolling does not repeat the search.
+    contacts.query,contacts.category,contacts.result=query,category,result
+    return result
 end
 function M.NameColor(entry)
     return entry.alt and "|cffc4a7e7" or (entry.friend or entry.friendUnknown) and "|cff66b3ff" or entry.guild and "|cff40ff40" or "|cffffffff"
@@ -397,17 +495,17 @@ end
 function M.Complete(source, text, limit, cursor, allowFullMatch, ...)
     -- Do not call the native provider: its alt suggestions can cross Forever rulesets.
     -- Keep Blizzard's dropdown/keyboard UI, populated exclusively by our filtered list.
-    if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return {} end
+    if rosterLocked() then return {} end
     local query=clean(text)
     if not query then return {} end
     query=query:lower()
-    local result,seen={},{}
-    for _,entry in ipairs(M.List(query)) do
-        local key=entry.name:lower()
+    local contacts=visibleContacts()
+    local result={}
+    for _,key in ipairs(contacts.keys) do
         if #result>=limit then break end
-        if key:sub(1,#query)==query and not seen[key] and (allowFullMatch or key~=query) then
+        if key:find(query,1,true)==1 and (allowFullMatch or key~=query) then
+            local entry=contacts.entries[key]
             result[#result+1]={name=entry.name, priority=Enum.AutoCompletePriority.Friend, grinMailColor=M.NameColor(entry)}
-            seen[key]=true
         end
     end
     return result
@@ -416,7 +514,7 @@ local autocompleteWrapper, autocompleteColorHooked
 function M.ColorAutocomplete(dropdown, results)
     if not dropdown or dropdown.parent~=SendMailNameEditBox
         or SendMailNameEditBox.autoCompleteSource~=autocompleteWrapper
-        or InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
+        or rosterLocked() then return end
     local maximum=AUTOCOMPLETE_MAX_BUTTONS or 5
     for i=1,math.min(#results,maximum) do
         -- The last button is the native continuation marker when more results exist.
@@ -479,17 +577,15 @@ local function button(parent, text, width, x, y, action)
     return b
 end
 local tabOrder={"All","Favorites","Friends","Guild","Alts","Recent","Blocked"}
-local function classToken(name)
-    for _,names in ipairs({LOCALIZED_CLASS_NAMES_MALE or {},LOCALIZED_CLASS_NAMES_FEMALE or {}}) do
-        for token,label in pairs(names) do if label==name then return token end end
-    end
-    local english={Warrior="WARRIOR",Paladin="PALADIN",Hunter="HUNTER",Rogue="ROGUE",Priest="PRIEST",
-        Shaman="SHAMAN",Mage="MAGE",Warlock="WARLOCK",Druid="DRUID"}
-    return english[name]
+local classTokens={Warrior="WARRIOR",Paladin="PALADIN",Hunter="HUNTER",Rogue="ROGUE",Priest="PRIEST",
+    Shaman="SHAMAN",Mage="MAGE",Warlock="WARLOCK",Druid="DRUID"}
+for _,names in ipairs({LOCALIZED_CLASS_NAMES_FEMALE or {},LOCALIZED_CLASS_NAMES_MALE or {}}) do
+    for token,label in pairs(names) do classTokens[label]=token end
 end
 local function layout()
     local width=(SendMailFrame:GetWidth() or 338)+24
     local height=SendMailFrame:GetHeight() or 424
+    if panel:GetWidth()==width and panel:GetHeight()==height then return end
     panel:SetSize(width,height)
     panel.visibleRows=math.max(1,math.min(#panel.rows,math.floor((height-186)/32)))
     for i,name in ipairs(tabOrder) do
@@ -506,16 +602,28 @@ local function layout()
         b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT",12+(i-1)*(actionWidth+6),14)
         b:SetWidth(actionWidth)
     end
-    panel.recipient:SetWidth(width-(lastHidden and 92 or 32))
 end
-local refresh
-refresh=function()
-    if not panel then return end
+local function refreshRecipient()
+    if not panel:IsShown() then return end
+    local recipient=clean(SendMailNameEditBox:GetText())
+    panel.recipient:SetWidth(panel:GetWidth()-(lastHidden and 92 or 32))
+    panel.recipient:SetText(lastHidden and ("Hidden: "..lastHidden) or recipient and ("Recipient: |cffffd36b"..recipient.."|r") or "Choose a contact or enter a name in To")
+    if lastHidden then panel.undo:Show() else panel.undo:Hide() end
+    for _,b in ipairs(panel.actions) do
+        if recipient then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(0.45) end
+    end
+    local cached=recipient and M.Store()[recipient:lower()]
+    if not (cached and cached.recent) then panel.actions[2]:Disable(); panel.actions[2]:SetAlpha(0.45) end
+end
+local function refresh(entries)
+    if not panel or not panel:IsShown() then return end
     layout()
-    local entries=M.List(search:GetText(),activeTab)
-    local found=false
-    for _,entry in ipairs(entries) do if entry.name==selectedName then found=true; break end end
-    if not found then selectedName=entries[1] and entries[1].name or nil end
+    if not entries then
+        entries=M.List(search:GetText(),activeTab)
+        local found=false
+        for _,entry in ipairs(entries) do if entry.name==selectedName then found=true; break end end
+        if not found then selectedName=entries[1] and entries[1].name or nil end
+    end
     local maximum=math.max(0,#entries-panel.visibleRows)
     offset=math.max(0,math.min(offset,maximum))
     panel.adjusting=true
@@ -526,9 +634,12 @@ refresh=function()
     -- Reserve a fixed 32px scrollbar lane only when scrolling is needed.
     -- Row backgrounds fill the remaining content width; names stop before stars.
     local rowWidth=panel:GetWidth()-28-(maximum>0 and 32 or 0)
-    for _,row in ipairs(panel.rows) do
-        row:SetWidth(rowWidth)
-        row.text:SetWidth(rowWidth-82); row.detail:SetWidth(rowWidth-82)
+    if panel.rowWidth~=rowWidth then
+        panel.rowWidth=rowWidth
+        for _,row in ipairs(panel.rows) do
+            row:SetWidth(rowWidth)
+            row.text:SetWidth(rowWidth-82); row.detail:SetWidth(rowWidth-82)
+        end
     end
     for i,row in ipairs(panel.rows) do
         local entry=i<=panel.visibleRows and entries[offset+i] or nil
@@ -536,9 +647,9 @@ refresh=function()
         if entry then
             local color=M.NameColor(entry)
             row.text:SetText(color..entry.name.."|r")
-            row.detail:SetText(M.BlockReason(entry.name) or (entry.class or "Class unknown"))
+            row.detail:SetText(entry.reason or entry.class or "Class unknown")
             if entry.name==selectedName then row.selection:Show() else row.selection:Hide() end
-            local token=classToken(entry.class)
+            local token=classTokens[entry.class]
             local coords=token and CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[token]
             local tint=token and RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
             if coords then row.classIcon:SetTexCoord(unpack(coords)); row.classIcon:Show() else row.classIcon:Hide() end
@@ -553,21 +664,17 @@ refresh=function()
             row:Show()
         else row:Hide() end
     end
-    for name,tab in pairs(panel.tabs) do
-        if name==activeTab then tab:Disable() else tab:Enable() end
-        tab:SetBackdropColor(name==activeTab and 0.28 or 0.10,name==activeTab and 0.21 or 0.09,0.07,1)
-        tab:SetBackdropBorderColor(name==activeTab and 1 or 0.45,name==activeTab and 0.72 or 0.36,0.22,1)
+    if panel.displayedTab~=activeTab then
+        panel.displayedTab=activeTab
+        for name,tab in pairs(panel.tabs) do
+            if name==activeTab then tab:Disable() else tab:Enable() end
+            tab:SetBackdropColor(name==activeTab and 0.28 or 0.10,name==activeTab and 0.21 or 0.09,0.07,1)
+            tab:SetBackdropBorderColor(name==activeTab and 1 or 0.45,name==activeTab and 0.72 or 0.36,0.22,1)
+        end
     end
     local last=math.min(offset+panel.visibleRows,#entries)
     panel.count:SetText(#entries>0 and ((offset+1).."–"..last.." / "..#entries) or "0 contacts")
-    local recipient=clean(SendMailNameEditBox:GetText())
-    panel.recipient:SetText(lastHidden and ("Hidden: "..lastHidden) or recipient and ("Recipient: |cffffd36b"..recipient.."|r") or "Choose a contact or enter a name in To")
-    if lastHidden then panel.undo:Show() else panel.undo:Hide() end
-    for _,b in ipairs(panel.actions) do
-        if recipient then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(0.45) end
-    end
-    local cached=recipient and M.Store()[recipient:lower()]
-    if not (cached and cached.recent) then panel.actions[2]:Disable(); panel.actions[2]:SetAlpha(0.45) end
+    refreshRecipient()
     panel.empty:SetText(clean(search:GetText()) and "No search matches.\nTry another name or class, or clear the search."
         or activeTab=="Guild" and IsInGuild and not IsInGuild() and "You're not in a guild.\nGuild contacts appear when you join one."
         or activeTab=="Alts" and "No matching alts learned yet.\nLog into your other characters with GrinMail enabled."
@@ -588,7 +695,7 @@ function M.MoveSelection(delta)
     selectedName=entries[index].name
     if index<=offset then offset=index-1
     elseif index>offset+panel.visibleRows then offset=index-panel.visibleRows end
-    refresh()
+    refresh(entries)
 end
 function M.HideContact(name)
     name=clean(name); if not name then return end
@@ -597,11 +704,30 @@ end
 function M.UndoHide()
     if lastHidden then M.SetBlocked(lastHidden,false); lastHidden=nil; refresh() end
 end
+local function cancelRosterRefresh()
+    rosterGeneration=rosterGeneration+1
+    if rosterTimer then rosterTimer:Cancel(); rosterTimer=nil end
+end
+local function flushRoster()
+    cancelRosterRefresh()
+    if rosterLocked() then return end
+    local sources=rosterSources
+    rosterSources={}
+    M.Collect(not sources.all and sources or nil,sources.login)
+    if mailboxOpen then refresh() end
+end
 function M.Toggle()
     if not usable() then P.Say("Open the mailbox's Send Mail tab outside combat first."); return end
     if not installed then return end
     if panel:IsShown() then panel:Hide(); return end
-    requestRoster(); M.Collect(); offset = 0; search:SetText(""); refresh(); panel:Show(); search:SetFocus()
+    -- MAIL_SHOW already collected the roster. Only flush changes since then.
+    if next(rosterSources) then flushRoster() end
+    offset=0
+    selectedName=nil
+    search:SetText("")
+    panel:Show()
+    refresh()
+    search:SetFocus()
 end
 local function install()
     if installed or not SendMailFrame or not SendMailNameEditBox then return end
@@ -700,7 +826,10 @@ local function install()
             if mouse=="RightButton" and activeTab=="Alts" and IsShiftKeyDown and IsShiftKeyDown() then
                 M.RemoveAlt(self.entry.name); refresh()
             elseif mouse=="RightButton" then M.HideContact(self.entry.name)
-            else M.Select(self.entry.name) end
+            else
+                M.Select(self.entry.name)
+                refresh()
+            end
         end)
         row:SetScript("OnEnter",function(self)
             GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
@@ -773,7 +902,7 @@ local function install()
         end)
         b:SetScript("OnLeave",function() GameTooltip:Hide() end)
     end
-    SendMailNameEditBox:HookScript("OnTextChanged",function() if panel:IsShown() then refresh() end end)
+    SendMailNameEditBox:HookScript("OnTextChanged",refreshRecipient)
     local launch = CreateFrame("Button",nil,SendMailFrame)
     launch:SetSize(24,24)
     launch:SetPoint("LEFT",SendMailNameEditBox,"RIGHT",2,0)
@@ -801,58 +930,61 @@ local function install()
 end
 local frame=CreateFrame("Frame")
 M.Events=frame
-local function cancelRosterRefresh()
-    rosterGeneration=rosterGeneration+1
-    if rosterTimer then rosterTimer:Cancel(); rosterTimer=nil end
-end
 local function scheduleRosterRefresh(source)
-    if source then rosterSources[source]=true
-    elseif not rosterDirty then rosterSources.all=true end
-    rosterDirty=true
-    if rosterTimer or InCombatLockdown() then return end
+    if source then rosterSources[source]=true end
+    if rosterTimer or not next(rosterSources) or InCombatLockdown() then return end
     if C_Timer and C_Timer.NewTimer then
         local generation=rosterGeneration
         rosterTimer=C_Timer.NewTimer(mailboxOpen and 1 or 30,function()
             if generation~=rosterGeneration then return end
             rosterTimer=nil
-            if InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown()) then return end
-            rosterDirty=false
-            local sources=rosterSources; rosterSources={}
-            M.Collect(not sources.all and sources or nil)
-            if mailboxOpen and panel and panel:IsShown() then refresh() end
+            flushRoster()
         end)
-    else
-        if not mailboxOpen then return end
-        rosterDirty=false
-        local sources=rosterSources; rosterSources={}
-        M.Collect(not sources.all and sources or nil); if panel and panel:IsShown() then refresh() end
+    elseif mailboxOpen then
+        flushRoster()
     end
 end
 for _, event in ipairs({"IGNORELIST_UPDATE","MAIL_SHOW","MAIL_CLOSED","MAIL_SEND_SUCCESS","MAIL_FAILED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_LOGIN","PLAYER_ENTERING_WORLD","BN_FRIEND_INFO_CHANGED","BN_FRIEND_ACCOUNT_ONLINE","FRIENDLIST_UPDATE","GUILD_ROSTER_UPDATE","CLUB_ADDED","CLUB_MEMBER_ADDED","CLUB_MEMBER_UPDATED"}) do frame:RegisterEvent(event) end
 frame:SetScript("OnEvent",function(_,event)
     if event=="PLAYER_LOGIN" then
         activeTab="All"; offset=0; selectedName=nil
-        M.CacheAlt(true); M.Collect()
-        if panel and panel:IsShown() then refresh() end
+        directory=nil
+        rosterSources.all=true
+        rosterSources.login=true
+        flushRoster()
         return
     end
     if event=="MAIL_SHOW" then
-        mailboxOpen=true; cancelRosterRefresh(); rosterDirty=false; rosterSources={}
-        install(); installAutocomplete(); M.Collect(); refresh()
+        mailboxOpen=true
+        install(); installAutocomplete()
+        rosterSources.all=true
+        flushRoster()
         requestRoster()
     elseif event=="MAIL_SEND_SUCCESS" then
-        if pending then M.Remember(pending,"recent") end
-        pending=nil
+        if pending then
+            M.Remember(pending,"recent")
+            pending=nil
+            refresh()
+        end
     elseif event=="MAIL_CLOSED" then
         pending=nil; mailboxOpen=false; cancelRosterRefresh()
-        if rosterDirty then scheduleRosterRefresh() end
+        directory=nil
+        if panel then panel:Hide() end
+        scheduleRosterRefresh()
     elseif event=="MAIL_FAILED" then pending=nil
     elseif event=="PLAYER_REGEN_DISABLED" then
         cancelRosterRefresh(); if panel then panel:Hide() end
     elseif event=="PLAYER_REGEN_ENABLED" then
-        if rosterDirty then scheduleRosterRefresh() end
+        scheduleRosterRefresh()
     elseif event=="PLAYER_ENTERING_WORLD" then
-        M.CacheAlt(); scheduleRosterRefresh()
+        -- Login can precede realm/ruleset availability. Retry a changed
+        -- identity, but ordinary loading screens need no new roster scan.
+        M.CacheAlt()
+        if lastRosterScope~=M.Scope() or lastRosterRuleset~=currentRuleset() or lastRosterRegion~=region() then
+            scheduleRosterRefresh("all")
+        else
+            scheduleRosterRefresh()
+        end
     elseif event=="BN_FRIEND_INFO_CHANGED" or event=="BN_FRIEND_ACCOUNT_ONLINE" then scheduleRosterRefresh("battle")
     elseif event=="FRIENDLIST_UPDATE" then scheduleRosterRefresh("friend")
     elseif event=="IGNORELIST_UPDATE" then scheduleRosterRefresh("ignore")

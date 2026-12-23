@@ -26,7 +26,12 @@ function CreateFrame(kind,name,parent)
  HookScript=function(s,k,v) s.scripts[k]=v end,
  SetText=function(s,v) s.text=v if s.scripts.OnTextChanged then s.scripts.OnTextChanged(s) end end,
  GetText=function(s) return s.text end, IsShown=function(s) return s.shown end,
- Show=function(s) s.shown=true end, Hide=function(s) s.shown=false end,
+ SetFocus=function(s) s.focused=true end, ClearFocus=function(s) s.focused=false end,
+ Show=function(s) s.shown=true end, Hide=function(s)
+    if not s.shown then return end
+    s.shown=false
+    if s.scripts.OnHide then s.scripts.OnHide(s) end
+ end,
  CreateFontString=function() return CreateFrame() end,
  CreateTexture=function() return CreateFrame() end}
  return setmetatable(w,{__index=function(s,k) return methods[k] or function() end end})
@@ -36,6 +41,7 @@ function SendMail() error("must never send") end
 function SendMailFrame_SendMail() error("must never invoke send path") end
 SendMailFrame=CreateFrame(); SendMailNameEditBox=CreateFrame(); SendMailSubjectEditBox=CreateFrame()
 C_FriendList={GetNumFriends=function() return 1 end,GetFriendInfoByIndex=function() return {name="Friend Surname"} end}
+function IsInGuild() return true end
 function GetNumGuildMembers() return 1 end
 function GetGuildRosterInfo() return "Guild Surname" end
 WOW_PROJECT_ID=99
@@ -56,6 +62,40 @@ M.Remember(" Friend Surname ","saved"); assert(#M.List("")==3)
 assert(M.List("")[1].saved)
 faction="Alliance"; assert(#M.List("")==0); faction="Horde"
 M.Toggle(); M.Select("Friend Surname"); assert(SendMailNameEditBox:GetText()=="Friend Surname")
+local contacts=frames.GrinMailContacts
+local function checkPage(sources)
+    assert(contacts.sources:IsShown()==sources and contacts.sourcesTitle:IsShown()==sources)
+    assert(contacts.count:IsShown()~=sources and contacts.sourcesTitle:GetText()=="Sources")
+    assert(contacts.sourcesButton:GetText()==(sources and "Back to contacts" or "Sources"))
+    assert(contacts.sourcesButton:GetWidth()==(sources and 110 or 62))
+end
+checkPage(false)
+contacts.tabs.Guild.scripts.OnClick()
+contacts.search:SetText("surname")
+contacts.sourcesButton.scripts.OnClick()
+checkPage(true)
+assert(not contacts.search.focused and contacts.sourcesBack:GetText()=="Back to contacts")
+contacts.sourceButtons.guild.scripts.OnClick()
+assert(#M.List("Guild Surname")==0 and contacts.sourceButtons.otherGuilds.disabled)
+checkPage(true)
+contacts.sourcesButton.scripts.OnClick()
+checkPage(false)
+assert(contacts.count:GetText()=="0 contacts" and contacts.search.focused)
+assert(contacts.tabs.Guild.disabled and contacts.search:GetText()=="surname")
+contacts.sourcesButton.scripts.OnClick()
+contacts.sourceButtons.guild.scripts.OnClick()
+assert(#M.List("Guild Surname")==1 and not contacts.sourceButtons.otherGuilds.disabled)
+checkPage(true)
+contacts.sourcesBack.scripts.OnClick()
+checkPage(false)
+assert(contacts.tabs.Guild.disabled and contacts.search:GetText()=="surname" and contacts.search.focused)
+assert(contacts.rows[1].entry.name=="Guild Surname" and SendMailNameEditBox:GetText()=="Friend Surname")
+contacts.sourcesButton.scripts.OnClick()
+M.Toggle()
+assert(not contacts:IsShown() and not contacts.search.focused)
+M.Toggle()
+checkPage(false)
+contacts.tabs.All.scripts.OnClick()
 combat=true; M.Select("Wrong Person"); assert(SendMailNameEditBox:GetText()=="Friend Surname"); combat=false
 SendMailNameEditBox:SetText("New Recipient"); hooks.SendMailFrame_SendMail()
 event("MAIL_FAILED"); event("MAIL_SEND_SUCCESS"); assert(#M.List("New Recipient")==0)
@@ -144,10 +184,18 @@ local matches=wrapper("Ali",6,3,true,123,456)
 assert(#matches==2 and matches[1].name==native[1].name and matches[2].name=="Alina Surname")
 assert(#native==1 and calls==0)
 assert(hooks.AutoComplete_UpdateResults==M.ColorAutocomplete)
+local dismissed=0
+function AutoComplete_HideIfAttachedTo(parent)
+    assert(parent==SendMailNameEditBox); dismissed=dismissed+1
+end
+M.SetSource("guild",false)
+assert(dismissed==1)
+M.SetSource("guild",true)
+AutoComplete_HideIfAttachedTo=nil
 assert(M.NameColor({alt=true,friend=true,guild=true})=="|cffc4a7e7")
 assert(M.NameColor({friend=true,guild=true})=="|cff66b3ff")
 assert(M.NameColor({guild=true})=="|cff40ff40")
-assert(M.NameColor({recent=true})=="|cffffffff")
+assert(M.NameColor({recent=true})=="|cffffb454")
 AutoCompleteButton1=CreateFrame(); AutoCompleteButton2=CreateFrame()
 AutoCompleteButton1.nameInfo=matches[1]
 M.ColorAutocomplete({parent=SendMailNameEditBox},matches)
@@ -384,7 +432,7 @@ lua.execute('''
 local oldName=UnitNameUnmodified
 UnitNameUnmodified=function() return "Selftest","Current" end
 for _,source in ipairs({"guild","friend","recent","saved"}) do M.Remember("Selftest Current",source) end
-M.Remember("Selftest Other","guild")
+M.Remember("Selftest Other","friend")
 for _,category in ipairs({"All","Friends","Guild","Recent","Favorites","Alts"}) do
  assert(#M.List("Selftest Current",category)==0)
 end
@@ -422,9 +470,12 @@ rule="Normal"; M.Collect({battle=true})
 assert(#M.List("Cached Friend")==0 and #M.Complete(nil,"Cached",6,6,true)==0)
 rule="PvP"; M.Collect({battle=true})
 assert(#M.Complete(nil,"Cached",6,6,true)==2)
-M.Remember("Cached Guild","guild",{class="Mage"})
+local guildClass="Mage"
+GetNumGuildMembers=function() return 1 end
+GetGuildRosterInfo=function() return "Cached Guild",nil,nil,nil,guildClass end
+M.Collect({guild=true})
 assert(#M.List("Mage","Guild")==1)
-M.Remember("Cached Guild","guild",{class="Warrior"})
+guildClass="Warrior"; M.Collect({guild=true})
 assert(#M.List("Mage","Guild")==0)
 M.Remember("Cached Guild","recent")
 assert(M.Complete(nil,"Cached",1,6,true)[1].name=="Cached Guild")
@@ -505,5 +556,440 @@ assert(#scans==5 and #timers==5 and not view:IsShown())
 M.Collect=collect
 ''')
 print('PASS: cached suggestions, scope and block changes, roster batching, lockdown recovery and zoning')
+
+# Isolate character changes from the UI mocks used by benchmark_scans.py.
+shared=LuaRuntime(unpack_returned_tuples=True)
+shared.execute('''
+local source,core=...
+local rule,region,faction,realm="PvP",1,"Horde",""
+local guid,name="Player-B","Second Alt"
+local function alt(id,address,r,mode,side)
+ return {guid=id,name=address,nameFormat=2,alt=true,region=r,ruleset=mode,faction=side}
+end
+local mainBook={
+ ["Old Friend"]={name="Old Friend",friend=true,class="Mage",seen=50,bnet=true,ruleset="PvP",saved=true},
+ ["mail buddy"]={name="Mail Buddy",friend=true,saved=true,sent=70,recent=true},
+ ["old guild"]={name="Old Guild",guild=true,localContact=true},
+ ["other rules"]={name="Other Rules",friend=true,bnet=true,ruleset="Normal",saved=true},
+ ["no proof"]={name="No Proof",bnet=true,friendUnknown=true,sameRealm=true},
+ ["hidden friend"]={name="Hidden Friend",friend=true},
+ ["ignored friend"]={name="Ignored Friend",friend=true},
+ ["second alt"]={name="Second Alt",guild=true},
+}
+local function hidden(n) return {[n:lower()]={name=n,friend=true}} end
+local db={alts={
+ ["Player-A"]=alt("Player-A","First Alt",1,"PvP","Horde"),
+ ["Player-C"]=alt("Player-C","Normal Alt",1,"Normal","Horde"),
+ ["Player-D"]=alt("Player-D","Other Side",1,"PvP","Alliance"),
+ ["Player-E"]=alt("Player-E","Other Region",2,"PvP","Horde")},
+ mailContacts={
+ ["character:Player-A:Horde"]=mainBook,
+ ["character:Player-B:Horde"]={
+   ["old friend"]={name="Old Friend",guild=true,class="Rogue",seen=20,recent=true,sent=80,favoriteOverride=false},
+   ["mail buddy"]={name="Mail Buddy",sent=10,seen=100,recent=true},
+   ["mail only"]={name="Mail Only",recent=true,sent=90},
+   ["former favorite"]={name="Former Favorite",recent=true,sent=80,saved=true}},
+ ["character:Player-C:Horde"]=hidden("Normal Friend"),
+ ["character:Player-D:Alliance"]=hidden("Alliance Friend"),
+ ["character:Player-E:Horde"]=hidden("Remote Friend"),
+ ["character:Player-F:Horde"]=hidden("Deferred Friend"),
+ ["character:Player-A:Alliance"]=hidden("Mismatched Owner"),
+ ["character:Unknown:Horde"]=hidden("Unknown Owner"),
+ ["realmID:123:Horde"]=hidden("Other Realm"),
+ ["PvP:Horde"]=hidden("Ambiguous Realm")},
+ blockedContacts={["1:PvP:Horde"]={["hidden friend"]="Hidden Friend"}}}
+local delayed=db.mailContacts["character:Player-F:Horde"]
+delayed["old friend"]={name="Old Friend",friend=true,recent=true,sent=10,favoriteOverride=false}
+delayed["Mail Only"]={name="Mail Only",recent=true,sent=10}
+delayed["former favorite"]={name="Former Favorite",recent=true,sent=20,saved=true,favoriteOverride=true}
+function GetRealmName() return realm end
+function GetRealmID() return 0 end
+function GetCurrentRegion() return region end
+function UnitGUID() return guid end
+function UnitName() return name end
+function UnitFactionGroup() return faction end
+function InCombatLockdown() return false end
+function GetServerTime() return 200 end
+function CreateFrame() return {RegisterEvent=function() end,SetScript=function(self,key,fn) self[key]=fn end} end
+Enum={GameRule={HardcoreRuleset=1,PvPRuleset=2,RPRuleset=3},AutoCompletePriority={Friend=5}}
+C_GameRules={IsGameRuleActive=function(id)
+ if not rule then return nil end
+ return rule=="PvP" and id==2
+end}
+C_FriendList={GetNumIgnores=function() return 1 end,GetIgnoreName=function() return "Ignored Friend" end}
+local M
+local function login()
+ local p={isForever=true,Plain=function(v) return v end,DB=function() return db end,Say=function() end}
+ assert(loadstring(source))("GrinMail",p)
+ M=p.MailContacts
+ M.Events:OnEvent("PLAYER_LOGIN")
+end
+local function has(address,tab)
+ return #M.List(address,tab)==1 and #M.Complete(nil,address,6,#address,true)==1
+end
+login()
+local book,scope=M.Store()
+assert(scope=="1:PvP:Horde" and has("Old Friend","Friends") and not has("Old Friend","Guild"))
+assert(book["old friend"].class=="Mage" and book["old friend"].sent==80 and book["old friend"].seen==50)
+assert(book["old friend"].favoriteOverride==false and not book["old friend"].saved)
+assert(book["mail buddy"].sent==70 and book["mail buddy"].seen==100 and has("Mail Buddy","Favorites"))
+assert(not has("Old Guild") and has("Mail Only","Recent") and has("First Alt","Alts"))
+for _,address in ipairs({"Other Rules","No Proof","Normal Friend","Alliance Friend","Remote Friend",
+ "Deferred Friend","Mismatched Owner","Unknown Owner","Other Realm","Ambiguous Realm",
+ "Hidden Friend","Ignored Friend","Second Alt"}) do
+ assert(#M.List(address)==0 and #M.Complete(nil,address,6,#address,true)==0,address)
+end
+M.SetFavorite("Mail Buddy",false)
+M.ClearHistory("Mail Buddy")
+M.ClearHistory("Mail Only")
+assert(has("Former Favorite","Favorites"))
+M.SetFavorite("Former Favorite",false)
+M.ClearHistory("Former Favorite")
+assert(#M.List("Former Favorite")==0)
+M.SetFavorite("Old Friend",true)
+M.ClearHistory("Old Friend")
+M.SetBlocked("Old Guild",true)
+M.Remember("New Friend","friend",{class="Hunter"})
+guid,name="Player-A","First Alt"
+login()
+assert(M.Store()==book and has("New Friend","Friends") and has("Second Alt","Alts"))
+assert(not has("First Alt") and not has("Old Guild") and not has("Mail Only"))
+assert(not book["mail buddy"].saved and not book["mail buddy"].sent and has("Mail Buddy","Friends"))
+assert(mainBook["mail buddy"].saved and mainBook["mail buddy"].sent==70)
+assert(db.contactImports["character:Player-F:Horde"]==nil)
+M.SetBlocked("Old Guild",false)
+M.SetFavorite("New Friend",true)
+-- The same realm label alone is insufficient, including when switching regions.
+realm="PvP"
+assert(not has("Old Guild") and has("New Friend","Favorites"))
+region=2
+assert(has("Remote Friend") and not has("New Friend"))
+region=1; faction="Alliance"
+assert(has("Alliance Friend") and not has("New Friend"))
+faction="Horde"; rule="Normal"
+assert(has("Normal Friend") and not has("New Friend"))
+rule="PvP"; realm=""; guid,name="Player-F","Late Alt"
+login()
+assert(has("Deferred Friend") and has("New Friend","Favorites"))
+assert(has("Old Friend","Favorites") and not book["old friend"].sent and not book["old friend"].recent)
+assert(not book["mail only"] and #M.List("Mail Only")==0)
+assert(#M.List("Former Favorite")==0 and #M.Complete(nil,"Former Favorite",6,15,true)==0)
+assert(not book["former favorite"].sent and not book["former favorite"].recent)
+-- Optional Grinikth can be enabled after the first standalone migration.
+local legacyKey="character:Player-A:Horde"
+GrinikthDB={mailContacts={[legacyKey]={["extra contact"]={name="Extra Contact",friend=true},
+ ["mail buddy"]={name="Mail Buddy",recent=true,sent=1,saved=true}}}}
+GrinMailDB=db
+SlashCmdList={}
+function GetBuildInfo() return "","","",16001 end
+local coreEnv={MailContacts=M}
+assert(loadstring(core))("GrinMail",coreEnv)
+coreEnv.MigrateLegacy()
+assert(has("Extra Contact","Friends") and not book["mail buddy"].recent and not book["mail buddy"].saved)
+assert(book["extra contact"]~=GrinikthDB.mailContacts[legacyKey]["extra contact"])
+-- Identity can arrive after login. Only the matching character can promote
+-- pending observations, and a missing ruleset is never treated as Normal.
+rule=nil
+assert(not has("New Friend"))
+M.Remember("Pending Contact","recent")
+M.Remember("Offline Friend","friendUnknown",{bnet=true,ruleset="PvP"})
+M.Remember("Wrong Friend","friendUnknown",{bnet=true,ruleset="Normal"})
+guid="Player-A"; assert(not has("Pending Contact"))
+guid="Player-F"; region=2; rule="PvP"; assert(not has("Pending Contact"))
+region=1; assert(has("Pending Contact","Recent"))
+assert(has("Offline Friend","Friends") and #M.List("Wrong Friend")==0)
+region=0; assert(not has("New Friend"))
+M.Remember("Region Pending","friend")
+rule="Normal"; region=1; assert(not has("Region Pending"))
+rule="PvP"; assert(has("Region Pending"))
+guid=nil; region=nil
+M.Remember("Anonymous Session","friend")
+login(); assert(not has("Anonymous Session"))
+''',(ROOT/'src/MailContacts.lua').read_text(encoding='utf-8'),(ROOT/'src/Core.lua').read_text(encoding='utf-8'))
+print('PASS: shared books, one-time import, offline friends, blocks, delayed identity and cross-group isolation')
 lua.execute('P={isForever=false}; assert(loadstring(...))("Grinikth",P); assert(P.MailContacts==nil)', (ROOT/'src/MailContacts.lua').read_text(encoding='utf-8'))
 print('PASS: contact merge/search, faction isolation, Battle.net realm filtering, manual selection, combat guard, successful-only history, failed/cancelled send, Retail gate')
+
+source = (ROOT / "src" / "MailContacts.lua").read_text(encoding="utf-8")
+LuaRuntime(unpack_returned_tuples=True).execute(r"""
+local source = ...
+local db, M, guid, name, guild, timers = {}, nil, nil, nil, nil, {}
+local GREEN, BLUE, PURPLE, WHITE = "|cff40ff40", "|cff66b3ff", "|cffc4a7e7", "|cffffffff"
+function UnitGUID() return guid end
+function UnitName() return name end
+function UnitFactionGroup() return "Horde" end
+function GetRealmName() return "PvP" end
+function GetCurrentRegion() return 1 end
+function GetServerTime() return 200 end
+function InCombatLockdown() return false end
+function IsInGuild() return guild ~= nil end
+Enum = {AutoCompletePriority={Friend=5}}
+function CreateFrame()
+    return {
+        events={},
+        RegisterEvent=function(self, event) self.events[event]=true end,
+        SetScript=function(self, key, fn) self[key]=fn end,
+    }
+end
+C_Timer={NewTimer=function(_, callback)
+    local t={callback=callback, Cancel=function(self) self.cancelled=true end}
+    timers[#timers+1]=t
+    return t
+end}
+local rosters={
+    [11]={"First Roster","Dual Role","Pinned Member","First Player","Charter Signer","Past Recipient"},
+    [22]={"Second Roster","Second Player"},
+}
+local clubs={[11]="First Club", [22]="Second Club"}
+function GetNumGuildMembers() return 1 end
+function GetGuildRosterInfo() return "Departed Signer",nil,nil,nil,"Mage" end
+C_Club={
+    GetGuildClubId=function() return guild end,
+    GetClubMembers=function(id)
+        assert(id==guild)
+        local members={719}
+        for i=1,#rosters[id] do members[#members+1]=i end
+        return members
+    end,
+    GetMemberInfo=function(id, member)
+        assert(id==guild)
+        if member~=719 then return {name=rosters[id][member],className="Mage"} end
+        return {name=clubs[id],className="Rogue"}
+    end,
+}
+local friends={"Single Friend","Dual Role","First Player"}
+C_FriendList={
+    GetNumFriends=function() return #friends end,
+    GetFriendInfoByIndex=function(i) return {name=friends[i]} end,
+}
+WOW_PROJECT_ID=99
+function BNGetNumFriends() return 1 end
+C_BattleNet={
+    GetFriendNumGameAccounts=function() return 1 end,
+    GetFriendGameAccountInfo=function()
+        return {characterName="Network Friend",isOnline=true,isInCurrentRegion=true,
+                wowProjectID=99,realmName="PvP",factionName="Horde"}
+    end,
+}
+local function fire(event,...)
+    assert(M.Events.events[event],"Unregistered event "..event)
+    M.Events:OnEvent(event,...)
+    local queued=timers
+    timers={}
+    for _,t in ipairs(queued) do if not t.cancelled then t.callback() end end
+end
+local function login(id, player, club)
+    guid,name,guild,timers=id,player,club,{}
+    local p={isForever=true,Plain=function(v) return v end,DB=function() return db end,Say=function() end}
+    assert(loadstring(source))("GrinMail",p)
+    M=p.MailContacts
+    fire("PLAYER_LOGIN")
+end
+local function defaults()
+    for _,k in ipairs({"friends","guild","alts","recent"}) do
+        assert(M.SourceEnabled(k),"Expected "..k.." enabled on "..name)
+    end
+    assert(not M.SourceEnabled("otherGuilds"),"Other guilds should default off on "..name)
+end
+local phase
+local function tab(address,category,visible)
+    local rows=M.List(address,category)
+    assert(#rows==(visible and 1 or 0) and (not visible or rows[1].name==address),
+        phase.." / "..category.." / "..address.." got "..#rows.." rows")
+    return rows[1]
+end
+-- Check the panel, the individual tab, and the To field against the same expectation.
+local function expect(address,color,category)
+    local visible=color~=nil
+    local row=tab(address,"All",visible)
+    if category then tab(address,category,visible) end
+    local results=M.Complete(nil,address,8,#address,true)
+    local label=phase.." / "..address
+    assert(#results==(visible and 1 or 0),label.." autocomplete count "..#results)
+    if visible then
+        assert(results[1].name==address,label.." wrong autocomplete name")
+        assert(M.NameColor(row)==color,label.." panel color "..tostring(M.NameColor(row)))
+        assert(results[1].grinMailColor==color,label.." autocomplete color "..tostring(results[1].grinMailColor))
+    end
+end
+
+phase="initial guild"
+-- An existing shared book from beta 0.1 can still contain unscoped guild flags.
+db.sharedContacts={["1:PvP:Horde"]={
+    ["old signer"]={name="Old Signer",guild=true,localContact=true},
+    ["saved signer"]={name="Saved Signer",guild=true,localContact=true,saved=true,favoriteOverride=true},
+    ["mailed signer"]={name="Mailed Signer",guild=true,localContact=true,recent=true,sent=12},
+}}
+login("Player-A","First Player",11)
+defaults()
+expect("Departed Signer",nil,"Guild")
+expect("Old Signer",nil,"Guild")
+assert(not M.Store()["old signer"])
+expect("Saved Signer",WHITE,"Favorites")
+tab("Saved Signer","Guild",false)
+expect("Mailed Signer","|cffffb454","Recent")
+tab("Mailed Signer","Guild",false)
+M.Remember("History Only","recent")
+M.Remember(name,"recent")
+M.SetFavorite(name,true)
+M.SetFavorite("Pinned Member",true)
+expect("First Roster",GREEN,"Guild")
+expect("First Club",GREEN,"Guild")
+expect("Single Friend",BLUE,"Friends")
+expect("Network Friend",BLUE,"Friends")
+expect("Dual Role",BLUE,"Guild")
+assert(M.Tag(M.List("Dual Role","Guild")[1]):find("Current guild",1,true))
+local RECENT=M.NameColor(tab("History Only","Recent",true))
+assert(RECENT and RECENT~=WHITE and RECENT~=GREEN and RECENT~=BLUE and RECENT~=PURPLE,
+    "Recent-only names need their own color")
+expect("History Only",RECENT,"Recent")
+expect("First Player",nil,"Favorites")
+
+phase="signers left, roster refreshed"
+expect("Charter Signer",GREEN,"Guild")
+local unchanged=M.List("","Guild")
+fire("GUILD_ROSTER_UPDATE")
+assert(unchanged==M.List("","Guild"))
+expect("Past Recipient",GREEN,"Guild")
+M.Remember("Past Recipient","recent")
+rosters[11]={"First Roster","Dual Role","Pinned Member","First Player","New Member"}
+fire("GUILD_ROSTER_UPDATE")
+expect("Charter Signer",nil,"Guild")
+expect("New Member",GREEN,"Guild")
+expect("Past Recipient",RECENT,"Recent")
+tab("Past Recipient","Guild",false)
+M.SetSource("otherGuilds",true)
+expect("Charter Signer",nil)
+expect("Past Recipient",RECENT)
+M.SetSource("otherGuilds",false)
+
+phase="club removal and delayed roster"
+local ready=true
+C_Club.AreMembersReady=function() return ready end
+GetGuildRosterInfo=function() return "New Member",nil,nil,nil,"Mage" end
+fire("CLUB_MEMBER_REMOVED",22,5)
+expect("New Member",GREEN,"Guild")
+table.remove(rosters[11],5)
+M.Events:OnEvent("CLUB_MEMBER_REMOVED",11,5)
+expect("New Member",nil)
+ready=false
+fire("CLUB_MEMBERS_UPDATED",11)
+expect("Pinned Member",WHITE,"Favorites")
+expect("Dual Role",BLUE,"Friends")
+expect("First Club",nil)
+ready=true
+fire("CLUB_MEMBERS_UPDATED",11)
+expect("New Member",nil)
+expect("Pinned Member",GREEN,"Guild")
+expect("Dual Role",BLUE,"Guild")
+expect("First Club",GREEN,"Guild")
+
+phase="disabled friends"
+M.SetSource("friends",false)
+expect("Single Friend",nil,"Friends")
+expect("Network Friend",nil,"Friends")
+expect("Dual Role",GREEN,"Guild")
+tab("Dual Role","Friends",false)
+phase="disabled guild and history"
+M.SetSource("guild",false)
+M.SetSource("recent",false)
+expect("First Roster",nil,"Guild")
+expect("First Club",nil,"Guild")
+expect("Dual Role",nil)
+expect("History Only",nil,"Recent")
+expect("Pinned Member",WHITE,"Favorites")
+tab("Pinned Member","Guild",false)
+expect("First Player",nil)
+M.SetSource("friends",true)
+expect("Dual Role",BLUE,"Friends")
+tab("Dual Role","Guild",false)
+M.SetSource("friends",false)
+
+phase="different character, different guild"
+login("Player-B","Second Player",22)
+defaults()
+expect("Second Player",nil)
+expect("First Player",PURPLE,"Alts")
+expect("First Roster",nil,"Guild")
+expect("First Club",nil,"Guild")
+expect("Second Roster",GREEN,"Guild")
+expect("Second Club",GREEN,"Guild")
+expect("History Only",RECENT,"Recent")
+expect("Pinned Member",WHITE,"Favorites")
+expect("Dual Role",BLUE,"Friends")
+tab("Dual Role","Guild",false)
+M.SetSource("friends",false)
+expect("Dual Role",nil)
+M.SetSource("otherGuilds",true)
+phase="opted into shared guilds"
+expect("First Roster",GREEN,"Guild")
+assert(M.List("First Roster","Guild")[1].otherGuild)
+expect("First Club",GREEN,"Guild")
+expect("Dual Role",GREEN,"Guild")
+expect("Second Roster",GREEN,"Guild")
+expect("Second Player",nil)
+expect("Charter Signer",nil)
+expect("Past Recipient",RECENT,"Recent")
+M.SetSource("guild",false)
+expect("First Roster",nil,"Guild")
+expect("First Club",nil,"Guild")
+expect("Second Roster",nil,"Guild")
+expect("Second Club",nil,"Guild")
+M.SetSource("guild",true)
+M.SetSource("otherGuilds",true)
+M.SetBlocked("First Club",true)
+expect("First Club",nil)
+M.SetBlocked("First Club",false)
+expect("First Club",GREEN)
+M.SetSource("alts",false)
+tab("First Player","Alts",false)
+
+phase="first character settings restored"
+login("Player-A","First Player",11)
+for _,k in ipairs({"friends","guild","recent","otherGuilds"}) do
+    assert(not M.SourceEnabled(k),"Expected "..k.." still off after login")
+end
+assert(M.SourceEnabled("alts"))
+expect("Second Player",PURPLE,"Alts")
+M.SetSource("alts",false)
+expect("Second Player",nil,"Alts")
+expect("First Player",nil)
+expect("Pinned Member",WHITE,"Favorites")
+M.SetFavorite("Pinned Member",false)
+expect("Pinned Member",nil)
+M.SetSource("guild",true)
+expect("Pinned Member",GREEN,"Guild")
+expect("First Club",GREEN,"Guild")
+expect("Second Club",nil)
+M.SetSource("recent",true)
+expect("History Only",RECENT,"Recent")
+
+phase="guild changed while logged in"
+guild=22
+fire("PLAYER_GUILD_UPDATE","player")
+expect("First Roster",nil,"Guild")
+expect("First Club",nil,"Guild")
+expect("Second Roster",GREEN,"Guild")
+expect("Second Club",GREEN,"Guild")
+phase="left guild"
+guild=nil
+fire("PLAYER_GUILD_UPDATE","player")
+expect("Second Roster",nil)
+expect("Second Club",nil)
+expect("First Club",nil)
+expect("History Only",RECENT,"Recent")
+phase="rejoined guild"
+guild=11
+fire("PLAYER_GUILD_UPDATE","player")
+expect("First Roster",GREEN,"Guild")
+expect("First Club",GREEN,"Guild")
+expect("Second Roster",nil)
+
+phase="second character preferences restored"
+login("Player-B","Second Player",22)
+assert(M.SourceEnabled("otherGuilds") and not M.SourceEnabled("alts") and not M.SourceEnabled("friends"))
+expect("First Club",GREEN,"Guild")
+expect("First Roster",GREEN,"Guild")
+expect("Second Player",nil)
+""", source)
+print("PASS: per-character sources, departed signers, guild changes, mixed roles, colors, favorites and self")

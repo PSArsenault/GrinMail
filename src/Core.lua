@@ -1,5 +1,5 @@
 local _, P = ...
-P.VERSION = "1.0.9"
+P.VERSION = "1.0.10"
 local _, _, _, interface = GetBuildInfo()
 P.isForever = interface == 16001
 
@@ -26,6 +26,8 @@ local function migrate()
     for scope,contacts in pairs(legacy) do
         if type(scope)=="string" and type(contacts)=="table" then
             db.mailContacts[scope]=db.mailContacts[scope] or {}
+            local group=db.contactImports and db.contactImports[scope]
+            local additions=group and {}
             for key,entry in pairs(contacts) do
                 if type(key)=="string" and type(entry)=="table" and type(entry.name)=="string" and not db.mailContacts[scope][key] then
                     local copy={}
@@ -33,8 +35,10 @@ local function migrate()
                         copy[field]=P.Plain(entry[field])
                     end
                     db.mailContacts[scope][key]=copy
+                    if additions then additions[key]=copy end
                 end
             end
+            if additions and next(additions) then P.MailContacts.ImportAdditional(group,additions) end
         end
     end
     db.legacyContactsImported=true

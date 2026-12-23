@@ -4,6 +4,10 @@ Lightweight mail contacts and recipient autocomplete for World of Warcraft: Fore
 
 Search friends, guildmates, alts and recent recipients; pin favorites and hide unwanted suggestions. No required addon dependencies.
 
+Your characters share friends, favorites and recent mail recipients within the same WoW account, region, ruleset and faction. GrinMail combines older character lists automatically when it can verify the group.
+
+**Sources** controls which names appear in contacts and autocomplete for each character. Guildmates come from the current guild roster by default. When someone leaves, they disappear on the next roster refresh unless another source still applies. You can also include the last known guild rosters of your matching alts. Recent lists successful mail recipients only.
+
 ## Downloads
 
 Install packaged releases from [CurseForge](https://www.curseforge.com/wow/addons/grinmail). Stable, beta and alpha channels are available; see [RELEASING.md](RELEASING.md) for the publishing workflow.

@@ -1,3 +1,14 @@
+1.0.10 - 2026-12-23
+- Characters on the same account, region, ruleset and faction now share
+  friends, favorites and recent mail recipients in contacts and autocomplete.
+- Open Sources beside Help to choose which contacts appear on each character.
+  Back to contacts keeps your search and selected tab.
+- Guild follows your current roster. Members who leave disappear on refresh
+  unless another source still applies. You can opt into other alts' guilds.
+- Recent mail recipients appear in amber when they have no other active role.
+- GrinMail merges older lists as it identifies their owners. Importing an old
+  list preserves cleared mail history and removed favorites.
+
 1.0.9 - 2026-12-17
 GrinMail now reuses the sorted contact list while you scroll, search and type
 recipient names. Closing the mailbox releases that temporary list.

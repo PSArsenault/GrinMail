@@ -14,6 +14,9 @@ local rosterScans=0
 local lastRosterScope, lastRosterRuleset, lastRosterRegion
 -- Session-only index, built on demand and released when the mailbox closes.
 local directory
+local currentGuild
+local sourceDefaults={friends=true,guild=true,otherGuilds=false,alts=true,recent=true}
+local sessionOptions={}
 local diagnostics = {}
 local function diagnosticValue(value)
     value=P.Plain(value)
@@ -81,10 +84,20 @@ end
 local function rosterLocked()
     return InCombatLockdown() or (InChatMessagingLockdown and InChatMessagingLockdown())
 end
+local autocompleteWrapper, autocompleteColorHooked
+local function dismissSuggestions()
+    if mailboxOpen and autocompleteWrapper and SendMailNameEditBox
+        and SendMailNameEditBox.autoCompleteSource==autocompleteWrapper
+        and AutoComplete_HideIfAttachedTo and not rosterLocked() then
+        AutoComplete_HideIfAttachedTo(SendMailNameEditBox)
+    end
+end
 local function requestRoster()
     if rosterLocked() then return end
     if C_GuildInfo and C_GuildInfo.GuildRoster then C_GuildInfo.GuildRoster() end
 end
+-- Keep the raw realm identity for zoning checks, even when the address book
+-- belongs to a larger group of characters.
 function M.Scope()
     local realm=clean(GetRealmName())
     if not realm and GetRealmID then
@@ -92,30 +105,179 @@ function M.Scope()
         if id and id~=0 then realm="realmID:"..tostring(id) end
     end
     -- Never merge unknown realms across characters.
-    if not realm then realm="character:"..tostring(P.Plain(UnitGUID("player")) or "Unknown") end
+    if not realm then realm="character:"..tostring(UnitGUID and clean(UnitGUID("player")) or "Unknown") end
     return realm .. ":" .. (P.Plain(UnitFactionGroup("player")) or "Unknown")
 end
-function M.Store()
-    local db = P.DB()
-    db.mailContacts = db.mailContacts or {}
-    local key = M.Scope()
-    db.mailContacts[key] = db.mailContacts[key] or {}
-    return db.mailContacts[key]
-end
--- Account-wide identity cache; only verified matching region/ruleset/faction is shared.
 local function region()
-    return GetCurrentRegion and P.Plain(GetCurrentRegion()) or nil
+    local r=GetCurrentRegion and P.Plain(GetCurrentRegion())
+    if type(r)=="number" and r>0 then return r end
 end
-local function sharedScope()
-    local r=region()
-    local rule=currentRuleset()
-    local faction=P.Plain(UnitFactionGroup("player"))
-    if r and rule and faction then return tostring(r)..":"..rule..":"..faction end
-    return M.Scope()
+local function groupKey(r,rule,faction)
+    if r and rule and (faction=="Horde" or faction=="Alliance") then
+        return tostring(r)..":"..rule..":"..faction
+    end
 end
-local function blocks()
+local function identity()
+    return region(),currentRuleset(),P.Plain(UnitFactionGroup("player")),UnitGUID and clean(UnitGUID("player"))
+end
+local function sourceOptions(guid)
+    if not guid or guid=="Unknown" then return sessionOptions end
+    local db=P.DB()
+    db.contactSources=db.contactSources or {}
+    db.contactSources[guid]=db.contactSources[guid] or {}
+    return db.contactSources[guid]
+end
+function M.SourceEnabled(key)
+    local value=sourceOptions(UnitGUID and clean(UnitGUID("player")))[key]
+    if value==nil then return sourceDefaults[key] end
+    return value
+end
+local function ownerKey(guid,faction)
+    if guid and guid~="Unknown" and (faction=="Horde" or faction=="Alliance") then
+        return "character:"..guid..":"..faction
+    end
+end
+
+-- Merge by full address. Changes made in the shared book take precedence
+-- over older data, even if its owner was identified on a later login.
+local function importContacts(book,source,rule,cleared)
+    for key,old in pairs(source) do
+        local name=type(old)=="table" and clean(old.name)
+        local address=name and name:lower()
+        local canonical=address and (key==address or not source[address])
+        local verified=name and (old.ruleset==rule or
+            (not old.ruleset and (old.localContact or not (old.bnet or old.friendUnknown))))
+        if canonical and verified then
+            local entry=book[address] or {name=name}
+            if not entry.seen or (old.seen or 0)>entry.seen then
+                entry.name=name
+                entry.class=old.class or entry.class
+                entry.seen=old.seen
+            elseif not entry.class then entry.class=old.class end
+            if not (cleared and cleared[address]) then
+                if old.sent and old.sent>(entry.sent or 0) then entry.sent=old.sent end
+                if old.recent then entry.recent=true end
+            end
+            if old.friend then entry.friend=true end
+            -- Earlier guild flags have no guild identity or removal history.
+            if old.localContact and (not old.guild or old.recent or (old.friend and not old.bnet)) then
+                entry.localContact=true
+            end
+            if old.bnet and old.ruleset==rule then
+                entry.bnet=true
+                entry.friend=true
+                entry.ruleset=rule
+                entry.sameRealm=true
+                entry.friendUnknown=nil
+            end
+            if not entry.favoriteEdited and old.favoriteOverride~=nil and entry.favoriteOverride~=false then
+                entry.favoriteOverride=old.favoriteOverride
+            end
+            if entry.favoriteOverride~=nil then entry.saved=entry.favoriteOverride or nil
+            elseif old.saved then entry.saved=true end
+            if entry.friend or entry.recent or entry.saved then book[address]=entry end
+        end
+    end
+end
+
+-- Grinikth may be enabled for the first time after a character's old book
+-- has already been imported. Only the newly copied records belong here.
+function M.ImportAdditional(group,source)
+    local db=P.DB()
+    local book=db.sharedContacts and db.sharedContacts[group]
+    local rule=group:match("^%d+:([^:]+):")
+    if book and rule then
+        importContacts(book,source,rule,db.skipLegacyHistory and db.skipLegacyHistory[group])
+        directory=nil
+    end
+end
+
+-- Leave the old books intact for rollback. Mark each imported owner once so
+-- a cleared history or removed favorite cannot come back on the next login.
+local checkedBook,checkedOwner
+local function importOwners(db,book,group,r,rule,faction,owner)
+    local legacy=db.mailContacts
+    if not legacy then return end
+    db.contactImports=db.contactImports or {}
+    local function import(key)
+        if key and not db.contactImports[key] and type(legacy[key])=="table" then
+            importContacts(book,legacy[key],rule,db.skipLegacyHistory and db.skipLegacyHistory[group])
+            db.contactImports[key]=group
+        end
+    end
+    import(owner)
+    for guid,alt in pairs(db.alts or {}) do
+        if type(alt)=="table" and alt.guid==guid and alt.region==r and alt.ruleset==rule and alt.faction==faction then
+            import(ownerKey(guid,faction))
+        end
+    end
+end
+
+local temporary={}
+local function partialKey(r,rule)
+    return tostring(r or "?")..":"..(rule or "?")
+end
+local function importPending(db,book,owner,r,rule)
+    local pending=owner and db.pendingContacts and db.pendingContacts[owner]
+    if not pending then return end
+    -- A known region or ruleset must still agree when the missing part arrives.
+    for _,key in ipairs({partialKey(r,nil),partialKey(nil,rule),partialKey(nil,nil)}) do
+        if pending[key] then
+            importContacts(book,pending[key],rule)
+            pending[key]=nil
+        end
+    end
+    if not next(pending) then db.pendingContacts[owner]=nil end
+end
+local function contactStore(r,rule,faction,guid)
+    local db=P.DB()
+    local group=groupKey(r,rule,faction)
+    local owner=ownerKey(guid,faction)
+    if not group then
+        checkedBook=nil
+        -- An unavailable ruleset or region is never a shared identity.
+        -- Queue observations for this character until it can identify itself.
+        local partial=partialKey(r,rule)
+        if not owner then
+            local scope=partial..":"..M.Scope()
+            temporary[scope]=temporary[scope] or {}
+            return temporary[scope],"session"
+        end
+        db.pendingContacts=db.pendingContacts or {}
+        db.pendingContacts[owner]=db.pendingContacts[owner] or {}
+        local pending=db.pendingContacts[owner]
+        pending[partial]=pending[partial] or {}
+        return pending[partial],owner
+    end
+    db.sharedContacts=db.sharedContacts or {}
+    local book=db.sharedContacts[group]
+    if not book then book={}; db.sharedContacts[group]=book end
+    if checkedBook~=book or checkedOwner~=owner then
+        -- The first shared beta stored unscoped guild flags. Remove them
+        -- from its working book, leaving the original character lists intact.
+        for key,entry in pairs(book) do
+            if entry.guild then
+                entry.guild=nil
+                if not entry.recent and not (entry.friend and not entry.bnet) then entry.localContact=nil end
+                if not (entry.friend or entry.friendUnknown or entry.recent or entry.saved or entry.favoriteEdited) then
+                    book[key]=nil
+                end
+            end
+        end
+        importOwners(db,book,group,r,rule,faction,owner)
+        importPending(db,book,owner,r,rule)
+        checkedBook,checkedOwner=book,owner
+        directory=nil
+    end
+    return book,group
+end
+function M.Store()
+    return contactStore(identity())
+end
+local function blocks(group)
     local db=P.DB(); db.blockedContacts=db.blockedContacts or {}
-    local key=sharedScope(); db.blockedContacts[key]=db.blockedContacts[key] or {}
+    local key=group or groupKey(identity()) or M.Scope()
+    db.blockedContacts[key]=db.blockedContacts[key] or {}
     return db.blockedContacts[key]
 end
 local ignored={}
@@ -144,6 +306,7 @@ function M.SetBlocked(name,enabled)
     name=clean(name); if not name then return end
     blocks()[name:lower()]=enabled and name or nil
     directory=nil
+    if enabled then dismissSuggestions() end
     if not enabled and lastHidden and lastHidden:lower()==name:lower() then lastHidden=nil end
 end
 function M.PlayerName()
@@ -163,14 +326,15 @@ function M.CacheAlt(login)
     local rule=currentRuleset()
     local faction=P.Plain(UnitFactionGroup("player"))
     local r=region()
-    if not (name and guid and rule and faction and r) then return end
+    if not (name and ownerKey(guid,faction) and groupKey(r,rule,faction)) then return end
     local db=P.DB(); db.alts=db.alts or {}
     local previous=db.alts[guid]
     local class=UnitClass and clean(UnitClass("player"))
     if not login and previous and previous.nameFormat==2 and previous.name==name and previous.class==class
         and previous.region==r and previous.faction==faction and previous.ruleset==rule and previous.lastLogin then return end
     directory=nil
-    db.alts[guid]={name=name,class=class,
+    local sameGroup=previous and previous.region==r and previous.faction==faction and previous.ruleset==rule
+    db.alts[guid]={name=name,class=class,guildID=sameGroup and previous.guildID or nil,
         ruleset=rule,faction=faction,region=r,guid=guid,alt=true,localContact=true,
         nameFormat=2,lastLogin=login and GetServerTime() or previous and previous.lastLogin or GetServerTime()}
 end
@@ -190,19 +354,68 @@ local function indexAlts(current,playerRegion,faction)
     end
     return alts
 end
-local function mergeEntries(store,alts,guid,selfName)
+local function copyEntry(entry)
+    local copy={}
+    for k,v in pairs(entry) do copy[k]=v end
+    return copy
+end
+local function personalEntry(entry,options)
+    local friends=options.friends~=false
+    local history=options.recent~=false
+    local saved=entry.saved and (friends or not entry.bnet or entry.favoriteOverride)
+    if not (saved or (friends and (entry.friend or entry.friendUnknown)) or (history and entry.recent)) then return end
+    if not entry.guild and friends and history then return entry end
+    -- Temporary books may also predate guild scoping.
+    local copy=copyEntry(entry)
+    copy.guild=nil
+    if entry.guild and not entry.recent and not (entry.friend and not entry.bnet) then copy.localContact=nil end
+    if not friends then copy.friend=nil; copy.friendUnknown=nil; copy.saved=saved end
+    if not history then copy.recent=nil; copy.sent=nil end
+    return copy
+end
+local function overlayRoster(result,roster,other)
+    for key,member in pairs(roster) do
+        local existing=result[key]
+        if existing or other then
+            local entry=copyEntry(existing or member)
+            if other and not (existing and existing.guild) then entry.otherGuild=true end
+            entry.guild=true
+            entry.localContact=true
+            entry.class=member.class or entry.class
+            result[key]=entry
+        else result[key]=member end
+    end
+end
+local function mergeEntries(store,alts,guid,selfName,group)
     local result={}
+    local options=sourceOptions(guid)
     -- Legacy imports may carry a differently cased key. Always filter and
     -- deduplicate on the address that would actually be entered in To.
     for key,entry in pairs(store) do
         local name=clean(entry.name)
         if name then
             local address=name:lower()
-            if key==address or not result[address] then result[address]=entry end
+            if key==address or not store[address] then result[address]=personalEntry(entry,options) end
+        end
+    end
+    if options.guild~=false then
+        local active=currentGuild and currentGuild.store==store and currentGuild.guid==guid and currentGuild
+        if active then overlayRoster(result,active.rows) end
+        local rosters=group and P.DB().guildRosters and P.DB().guildRosters[group]
+        if options.otherGuilds and rosters and active and (active.id or active.unguilded) then
+            local included={}
+            if active.id then included[active.id]=true end
+            for _,alt in pairs(alts) do
+                local id=alt and alt.guid~=guid and alt.guildID
+                if id and not included[id] and rosters[id] then
+                    included[id]=true
+                    overlayRoster(result,rosters[id],true)
+                end
+            end
         end
     end
     for key,alt in pairs(alts) do
-        if alt and alt.guid~=guid then
+        if options.alts~=false and alt and alt.guid~=guid then
             local entry={}
             for k,v in pairs(result[key] or {}) do entry[k]=v end
             for k,v in pairs(alt) do entry[k]=v end
@@ -222,7 +435,7 @@ function M.Remember(name, source, metadata, store, now)
     local entry = db[key] or {name=name}
     local class=metadata and clean(metadata.class)
     local battle=metadata and metadata.bnet
-    local isLocal=not battle and (source=="friend" or source=="guild" or source=="recent")
+    local isLocal=not battle and (source=="friend" or source=="recent")
     -- Updating the last-seen timestamp alone does not change the list.
     local newSource=not entry[source] and not (battle and source=="friendUnknown" and metadata.ruleset)
     if directory and (newSource or source=="recent" or (isLocal and not entry.localContact)
@@ -251,22 +464,49 @@ end
 function M.SetFavorite(name, enabled)
     name=clean(name); if not name then return end
     local entry=M.Store()[name:lower()]
-    if not entry and M.Entries()[name:lower()] then
-        entry=M.Remember(name,"saved")
+    if not entry and enabled then
+        local visible=M.Entries()[name:lower()]
+        if visible then entry=M.Remember(name,"saved",{class=visible.class}) end
     end
     if entry then
         entry.saved=enabled or nil
         entry.favoriteOverride=not not enabled
+        entry.favoriteEdited=true
         directory=nil
     end
 end
+local function legacyHasAddress(source,key)
+    if source[key] then return true end
+    -- Some old books used display casing. Match the same address as importContacts.
+    for _,old in pairs(source) do
+        local name=type(old)=="table" and clean(old.name)
+        if name and name:lower()==key then return true end
+    end
+    return false
+end
 function M.ClearHistory(name)
     name=clean(name); if not name then return end
-    local entry=M.Store()[name:lower()]
+    local store,scope=M.Store()
+    local key=name:lower()
+    local entry=store[key]
     if not entry then return end
+    -- Only retain a suppression marker for an address that actually exists
+    -- in an unresolved old list. Never keep a second log of cleared mail.
+    local db=P.DB()
+    for owner,source in pairs(db.mailContacts or {}) do
+        if not (db.contactImports and db.contactImports[owner]) and type(source)=="table" and legacyHasAddress(source,key) then
+            db.skipLegacyHistory=db.skipLegacyHistory or {}
+            db.skipLegacyHistory[scope]=db.skipLegacyHistory[scope] or {}
+            db.skipLegacyHistory[scope][key]=true
+            break
+        end
+    end
     entry.recent=nil; entry.sent=nil
     directory=nil
-    if not (entry.saved or entry.friend or entry.friendUnknown or entry.guild) then M.Store()[name:lower()]=nil end
+    if not (entry.saved or entry.friend or entry.friendUnknown) then
+        -- Preserve only an explicit unstar so a late import cannot undo it.
+        store[key]=entry.favoriteEdited and {name=name,favoriteEdited=true,favoriteOverride=false} or nil
+    end
 end
 function M.RemoveAlt(name)
     name=clean(name); if not name then return end
@@ -289,6 +529,90 @@ local function recordRealmSample(samples,info,remoteRules,conflict,readableName)
         .."; readableName="..tostring(readableName)
     samples[sample]=(samples[sample] or 0)+1
 end
+
+-- Guild membership is a snapshot, never an accumulating address-book flag.
+-- A roster without a usable club ID is only valid for the current session.
+local function guildClub()
+    if not (C_Club and C_Club.GetGuildClubId) then return end
+    local ok,value=pcall(C_Club.GetGuildClubId)
+    if not ok then return end
+    value=P.Plain(value)
+    if type(value)=="number" and value>0 then return value end
+    if type(value)=="string" and value~="" and value~="0" then return value end
+end
+local function collectGuild(store)
+    diagnostics.guildRows=0; diagnostics.clubRows=0
+    local r,rule,faction,guid=identity()
+    local group=groupKey(r,rule,faction)
+    local db=P.DB()
+    local alt=db.alts and db.alts[guid]
+    if alt and (alt.region~=r or alt.ruleset~=rule or alt.faction~=faction) then alt=nil end
+    local member=IsInGuild and P.Plain(IsInGuild())
+    local club=member and guildClub()
+    local id=club and tostring(club) or nil
+    local rows={}
+    local rosters=group and db.guildRosters and db.guildRosters[group]
+    local previous=id and rosters and rosters[id]
+    if not previous and currentGuild and currentGuild.store==store and currentGuild.id==id then previous=currentGuild.rows end
+    currentGuild={store=store,guid=guid,group=group,id=id,rows=rows,unguilded=member==false}
+    if member~=true then
+        if member==false and alt then alt.guildID=nil end
+        return
+    end
+    if alt then alt.guildID=id end
+    local function add(name,class)
+        name=clean(name)
+        if not name then return end
+        local key=name:lower()
+        local old=previous and previous[key]
+        class=clean(class) or (old and old.class)
+        if old and old.name==name and old.class==class then rows[key]=old
+        else rows[key]={name=name,class=class,guild=true,localContact=true} end
+    end
+    local canRead=club and C_Club.GetClubMembers and C_Club.GetMemberInfo
+    local authoritative=canRead and C_Club.AreMembersReady
+    if authoritative then
+        local ok,ready=pcall(C_Club.AreMembersReady,club)
+        if not ok or P.Plain(ready)~=true then return end
+    end
+    -- Never union two snapshots. The older API can lag a member removal.
+    if canRead then
+        local loaded,members=pcall(C_Club.GetClubMembers,club)
+        if not loaded or (issecretvalue and issecretvalue(members)) or type(members)~="table" then return end
+        for _,memberID in ipairs(members) do
+            diagnostics.clubRows=diagnostics.clubRows+1
+            if not (issecretvalue and issecretvalue(memberID)) then
+                local found,info=pcall(C_Club.GetMemberInfo,club,memberID)
+                if found and not (issecretvalue and issecretvalue(info)) and type(info)=="table" then
+                    add(info.name,className(info))
+                end
+            end
+        end
+    elseif GetNumGuildMembers and GetGuildRosterInfo then
+        local count=P.Plain(GetNumGuildMembers())
+        for i=1,type(count)=="number" and count or 0 do
+            diagnostics.guildRows=diagnostics.guildRows+1
+            local name,_,_,_,class=GetGuildRosterInfo(i)
+            add(name,class)
+        end
+    else return end
+    if group and id and alt then
+        db.guildRosters=db.guildRosters or {}
+        db.guildRosters[group]=rosters or {}
+        db.guildRosters[group][id]=rows
+    end
+end
+local function guildChanged(old)
+    if not old or old.store~=currentGuild.store or old.id~=currentGuild.id
+        or old.guid~=currentGuild.guid or old.unguilded~=currentGuild.unguilded then return true end
+    for key,entry in pairs(old.rows) do
+        if currentGuild.rows[key]~=entry then return true end
+    end
+    for key in pairs(currentGuild.rows) do
+        if not old.rows[key] then return true end
+    end
+    return false
+end
 function M.Collect(sources,login,realmSamples)
     if rosterLocked() then return end
     rosterScans=rosterScans+1
@@ -301,7 +625,6 @@ function M.Collect(sources,login,realmSamples)
     if full or sources.battle then
         for _,key in ipairs({"accounts","accepted","realmUnknown","offline","region","project","realm","faction","unreadable"}) do diagnostics[key]=0 end
     end
-    if full or sources.guild then diagnostics.guildRows=0; diagnostics.clubRows=0 end
     local contactStore=M.Store()
     local now=GetServerTime()
     if (full or sources.battle) and BNGetNumFriends and C_BattleNet and C_BattleNet.GetFriendNumGameAccounts and C_BattleNet.GetFriendGameAccountInfo then
@@ -349,30 +672,12 @@ function M.Collect(sources,login,realmSamples)
             if info then M.Remember(info.name, "friend", {class=className(info)},contactStore,now) end
         end
     end
-    if (full or sources.guild) and GetNumGuildMembers and GetGuildRosterInfo then
-        local metadata={}
-        for i = 1, GetNumGuildMembers() do
-            diagnostics.guildRows=diagnostics.guildRows+1
-            local name,_,_,_,class=GetGuildRosterInfo(i)
-            metadata.class=class
-            M.Remember(name,"guild",metadata,contactStore,now)
-        end
-    end
-    if (full or sources.guild) and C_Club and C_Club.GetGuildClubId and C_Club.GetClubMembers and C_Club.GetMemberInfo then
-        local ok, club=pcall(C_Club.GetGuildClubId)
-        club=ok and P.Plain(club)
-        if club then
-            local loaded, members=pcall(C_Club.GetClubMembers,club)
-            if loaded and type(members)=="table" and not (issecretvalue and issecretvalue(members)) then
-                for _,member in ipairs(members) do
-                    diagnostics.clubRows=diagnostics.clubRows+1
-                    member=P.Plain(member)
-                    if member then
-                        local found, info=pcall(C_Club.GetMemberInfo,club,member)
-                        if found and info then M.Remember(info.name,"guild",{class=className(info)},contactStore,now) end
-                    end
-                end
-            end
+    if full or sources.guild then
+        local old=currentGuild
+        collectGuild(contactStore)
+        if (directory or (mailboxOpen and autocompleteWrapper)) and guildChanged(old) then
+            directory=nil
+            dismissSuggestions()
         end
     end
 end
@@ -380,13 +685,13 @@ function M.Status()
     -- Detailed diagnostic strings are only needed for the status command.
     local realmSamples={}
     M.Collect(nil,false,realmSamples)
-    local friends,guild,recent=0,0,0
-    for _,v in pairs(M.Store()) do
+    local friends,recent=0,0
+    local store,scope=M.Store()
+    for _,v in pairs(store) do
         if v.friend or v.friendUnknown then friends=friends+1 end
-        if v.guild then guild=guild+1 end
         if v.recent then recent=recent+1 end
     end
-    P.Say("Mail contacts loaded; scope="..M.Scope().."; cached friends="..friends.."; guild="..guild.."; recent="..recent
+    P.Say("Mail contacts loaded; scope="..scope.."; cached friends="..friends.."; visible guild="..#M.List("","Guild").."; recent="..recent
         .."; Battle.net friends="..tostring(BNGetNumFriends and BNGetNumFriends() or 0))
     P.Say("Visible contacts="..#M.List("").."; visible friends="..#M.List("","Friends")..". Cached counts include filtered contacts.")
     if not mailboxOpen then directory=nil end
@@ -424,19 +729,18 @@ function M.Eligible(entry)
     return not M.BlockReason(entry.name) and M.KnownAltAllowed(entry.name) and matchesRuleset(entry,currentRuleset())
 end
 local function visibleContacts()
-    local store=M.Store()
-    local current,playerRegion=currentRuleset(),region()
-    local guid=UnitGUID and P.Plain(UnitGUID("player"))
+    local playerRegion,current,faction,guid=identity()
+    local store=contactStore(playerRegion,current,faction,guid)
     local selfName=M.PlayerName()
-    -- The store identifies the realm/character and faction. Check the other
-    -- identity fields too, even when no roster event has arrived yet.
+    -- Characters can share a book but have different self exclusions.
     if directory and directory.store==store and directory.ruleset==current
         and directory.region==playerRegion and directory.guid==guid and directory.selfName==selfName then
         return directory
     end
-    local alts=indexAlts(current,playerRegion,P.Plain(UnitFactionGroup("player")))
-    local entries=mergeEntries(store,alts,guid,selfName)
-    local hidden=blocks()
+    local alts=indexAlts(current,playerRegion,faction)
+    local group=groupKey(playerRegion,current,faction)
+    local entries=mergeEntries(store,alts,guid,selfName,group)
+    local hidden=blocks(group)
     local keys={}
     for key,entry in pairs(entries) do
         if not ignored[key] and not hidden[key] and alts[key]~=false and matchesRuleset(entry,current) then
@@ -490,7 +794,8 @@ function M.List(query, category)
     return result
 end
 function M.NameColor(entry)
-    return entry.alt and "|cffc4a7e7" or (entry.friend or entry.friendUnknown) and "|cff66b3ff" or entry.guild and "|cff40ff40" or "|cffffffff"
+    return entry.alt and "|cffc4a7e7" or (entry.friend or entry.friendUnknown) and "|cff66b3ff"
+        or entry.guild and "|cff40ff40" or entry.recent and "|cffffb454" or "|cffffffff"
 end
 function M.Complete(source, text, limit, cursor, allowFullMatch, ...)
     -- Do not call the native provider: its alt suggestions can cross Forever rulesets.
@@ -510,7 +815,6 @@ function M.Complete(source, text, limit, cursor, allowFullMatch, ...)
     end
     return result
 end
-local autocompleteWrapper, autocompleteColorHooked
 function M.ColorAutocomplete(dropdown, results)
     if not dropdown or dropdown.parent~=SendMailNameEditBox
         or SendMailNameEditBox.autoCompleteSource~=autocompleteWrapper
@@ -544,8 +848,14 @@ local function usable()
     return SendMailFrame and SendMailFrame:IsShown() and not InCombatLockdown()
 end
 function M.Tag(entry)
-    if entry.friendUnknown and not entry.friend and not entry.guild then return "Friend · ruleset unknown" end
-    return entry.saved and "Saved" or entry.recent and "Recent" or entry.friend and "Friend" or "Guild"
+    local roles={}
+    if entry.alt then roles[#roles+1]="Alt" end
+    if entry.friend then roles[#roles+1]="Friend"
+    elseif entry.friendUnknown then roles[#roles+1]="Friend (ruleset unknown)" end
+    if entry.guild then roles[#roles+1]=entry.otherGuild and "Alt's guild (last known roster)" or "Current guild" end
+    if entry.recent then roles[#roles+1]="Recent mail recipient" end
+    if entry.saved then roles[#roles+1]="Favorite" end
+    return table.concat(roles," · ")
 end
 function M.Select(name)
     if not usable() then return end
@@ -554,6 +864,7 @@ function M.Select(name)
     local selfName=M.PlayerName()
     if selfName and name:lower()==selfName:lower() then return end
     local entry=M.Entries()[name:lower()]
+    if not entry then return end
     if entry and entry.friendUnknown and not entry.friend and not entry.guild then
         P.Say("This friend's ruleset is unavailable. Verify the intended character uses your ruleset before sending.")
     end
@@ -577,6 +888,7 @@ local function button(parent, text, width, x, y, action)
     return b
 end
 local tabOrder={"All","Favorites","Friends","Guild","Alts","Recent","Blocked"}
+local tabSource={Friends="friends",Guild="guild",Alts="alts",Recent="recent"}
 local classTokens={Warrior="WARRIOR",Paladin="PALADIN",Hunter="HUNTER",Rogue="ROGUE",Priest="PRIEST",
     Shaman="SHAMAN",Mage="MAGE",Warlock="WARLOCK",Druid="DRUID"}
 for _,names in ipairs({LOCALIZED_CLASS_NAMES_FEMALE or {},LOCALIZED_CLASS_NAMES_MALE or {}}) do
@@ -603,7 +915,7 @@ local function layout()
         b:SetWidth(actionWidth)
     end
 end
-local function refreshRecipient()
+local function refreshRecipient(store)
     if not panel:IsShown() then return end
     local recipient=clean(SendMailNameEditBox:GetText())
     panel.recipient:SetWidth(panel:GetWidth()-(lastHidden and 92 or 32))
@@ -612,7 +924,7 @@ local function refreshRecipient()
     for _,b in ipairs(panel.actions) do
         if recipient then b:Enable(); b:SetAlpha(1) else b:Disable(); b:SetAlpha(0.45) end
     end
-    local cached=recipient and M.Store()[recipient:lower()]
+    local cached=recipient and (store or M.Store())[recipient:lower()]
     if not (cached and cached.recent) then panel.actions[2]:Disable(); panel.actions[2]:SetAlpha(0.45) end
 end
 local function refresh(entries)
@@ -674,9 +986,11 @@ local function refresh(entries)
     end
     local last=math.min(offset+panel.visibleRows,#entries)
     panel.count:SetText(#entries>0 and ((offset+1).."–"..last.." / "..#entries) or "0 contacts")
-    refreshRecipient()
-    panel.empty:SetText(clean(search:GetText()) and "No search matches.\nTry another name or class, or clear the search."
-        or activeTab=="Guild" and IsInGuild and not IsInGuild() and "You're not in a guild.\nGuild contacts appear when you join one."
+    refreshRecipient(activeTab~="Blocked" and directory and directory.store)
+    local hidden=tabSource[activeTab] and not M.SourceEnabled(tabSource[activeTab])
+    panel.empty:SetText(hidden and "This source is hidden on this character.\nOpen Sources to show it again."
+        or clean(search:GetText()) and "No search matches.\nTry another name or class, or clear the search."
+        or activeTab=="Guild" and "No guildmates to show.\nGrinMail uses your current guild roster by default."
         or activeTab=="Alts" and "No matching alts learned yet.\nLog into your other characters with GrinMail enabled."
         or activeTab=="Blocked" and "No hidden contacts.\nRight-click a contact to hide it."
         or activeTab=="Favorites" and "No favorites yet.\nClick a star beside a contact to pin it."
@@ -684,6 +998,87 @@ local function refresh(entries)
         or "No eligible contacts yet.\nFriends are learned as their character information becomes available.")
     if #entries==0 then panel.empty:Show() else panel.empty:Hide() end
     if search:GetText()=="" then panel.placeholder:Show() else panel.placeholder:Hide() end
+end
+local function updateSources()
+    for key,toggle in pairs(panel.sourceButtons) do
+        local available=key~="otherGuilds" or M.SourceEnabled("guild")
+        local on=available and M.SourceEnabled(key)
+        toggle:SetText(on and "|cffffd36bOn|r" or "Off")
+        toggle:SetBackdropColor(on and 0.28 or 0.10,on and 0.21 or 0.09,0.07,1)
+        if available then toggle:Enable() else toggle:Disable() end
+        toggle:SetAlpha(available and 1 or 0.4)
+        toggle.label:SetAlpha(available and 1 or 0.4)
+    end
+end
+function M.SetSource(key,enabled)
+    if sourceDefaults[key]==nil then return end
+    local options=sourceOptions(UnitGUID and clean(UnitGUID("player")))
+    options[key]=not not enabled
+    directory=nil; offset=0; selectedName=nil
+    dismissSuggestions()
+    if panel and panel.sources:IsShown() then updateSources() end
+    refresh()
+end
+local function installSources()
+    local pane=CreateFrame("Frame",nil,panel,"BackdropTemplate")
+    panel.sources=pane
+    pane:SetPoint("TOPLEFT",10,-40); pane:SetPoint("BOTTOMRIGHT",-10,10)
+    pane:SetFrameLevel(panel:GetFrameLevel()+10)
+    pane:EnableMouse(true); pane:EnableMouseWheel(true)
+    pane:SetScript("OnMouseWheel",function() end)
+    pane:SetBackdrop({bgFile="Interface/Buttons/WHITE8X8",edgeFile="Interface/Tooltips/UI-Tooltip-Border",edgeSize=10})
+    pane:SetBackdropColor(0.055,0.044,0.03,1); pane:SetBackdropBorderColor(0.55,0.44,0.24,1)
+    local function label(font,text,x,y)
+        local line=pane:CreateFontString(nil,"OVERLAY",font)
+        line:SetPoint("TOPLEFT",x,y); line:SetText(text)
+        return line
+    end
+    label("GameFontNormal","Choose who appears",14,-16)
+    label("GameFontHighlightSmall","For this character's contacts and autocomplete",14,-37)
+    panel.sourceButtons={}
+    for i,choice in ipairs({
+        {"friends","|cff66b3ffFriends|r"},
+        {"guild","|cff40ff40Guildmates|r"},
+        {"otherGuilds","Include alts' other guilds"},
+        {"alts","|cffc4a7e7Alts|r"},
+        {"recent","|cffffb454Recent mail recipients|r"},
+    }) do
+        local key,y=choice[1],-59-(i-1)*35
+        local toggle=button(pane,"",52,0,0,function() M.SetSource(key,not M.SourceEnabled(key)) end)
+        toggle:ClearAllPoints(); toggle:SetPoint("TOPRIGHT",-14,y)
+        toggle.label=label("GameFontHighlight",choice[2],key=="otherGuilds" and 30 or 14,y-5)
+        panel.sourceButtons[key]=toggle
+    end
+    local detail=label("GameFontHighlightSmall","Other guilds use the last roster seen on each alt.\nHiding a source keeps your history and manual favorites.",14,-245)
+    detail:SetPoint("TOPRIGHT",-14,-245); detail:SetJustifyH("LEFT"); detail:SetSpacing(3)
+    -- Keep the live count up to date behind the page title during roster changes.
+    local heading=panel:CreateFontString(nil,"OVERLAY","GameFontNormalSmall")
+    heading:SetPoint("TOPRIGHT",-38,-18); heading:SetText("Sources"); heading:Hide()
+    panel.sourcesTitle=heading
+    local backText="Back to contacts"
+    local function showContacts()
+        pane:Hide(); heading:Hide(); panel.count:Show()
+        panel.sourcesButton:SetText("Sources"); panel.sourcesButton:SetWidth(62)
+        panel.sourcesButton:SetBackdropBorderColor(0.45,0.36,0.22,0.8)
+    end
+    local function goBack()
+        showContacts()
+        search:SetFocus()
+    end
+    panel.sourcesBack=button(pane,backText,128,0,0,goBack)
+    panel.sourcesBack:ClearAllPoints(); panel.sourcesBack:SetPoint("BOTTOM",0,14)
+    panel.sourcesButton=button(panel,"Sources",62,158,-12,function()
+        if pane:IsShown() then goBack(); return end
+        search:ClearFocus(); updateSources()
+        panel.count:Hide(); heading:Show()
+        panel.sourcesButton:SetWidth(110); panel.sourcesButton:SetText(backText)
+        panel.sourcesButton:SetBackdropBorderColor(1,0.72,0.22,1)
+        pane:Show()
+    end)
+    panel:HookScript("OnHide",function()
+        if pane:IsShown() then showContacts() end
+    end)
+    pane:Hide()
 end
 function M.MoveSelection(delta)
     if not panel then return end
@@ -743,7 +1138,9 @@ local function install()
     local help=button(panel,"Help",42,110,-12,function() end)
     help:SetScript("OnEnter",function(self)
         GameTooltip:SetOwner(self,"ANCHOR_RIGHT"); GameTooltip:SetText("GrinMail help")
-        for _,line in ipairs({"Lavender names: your alts. Blue: friends. Green: guildmates. Alts take priority, then friends.",
+        for _,line in ipairs({"Lavender names are alts, blue are friends, green are guildmates and amber are recent mail recipients.",
+            "Choose Sources to filter this character's list. Click Back to contacts to return. Changes save automatically.",
+            "Friends, favorites and mail history are shared within the same account, region, ruleset and faction.",
             "Click a star to toggle a favorite. Favorites sort first.",
             "Click a contact to fill To; mail is never sent automatically.",
             "In search: Up/Down selects, Enter fills To, Escape clears or closes.",
@@ -834,6 +1231,7 @@ local function install()
         row:SetScript("OnEnter",function(self)
             GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
             GameTooltip:SetText(self.entry and self.entry.name or "Contact")
+            if self.entry and activeTab~="Blocked" then GameTooltip:AddLine(M.Tag(self.entry),1,0.83,0.45,true) end
             if self.entry and self.entry.ruleset then GameTooltip:AddLine("Ruleset: "..self.entry.ruleset,0.7,0.7,0.7) end
             if self.entry and self.entry.alt then
                 local stamp=self.entry.lastLogin
@@ -874,6 +1272,7 @@ local function install()
     end
     panel.count=panel:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
     panel.count:SetPoint("TOPRIGHT",-38,-18)
+    installSources()
     panel.recipient=panel:CreateFontString(nil,"OVERLAY","GameFontDisableSmall")
     panel.recipient:SetPoint("BOTTOM",0,46); panel.recipient:SetJustifyH("CENTER")
     panel.undo=button(panel,"Undo",52,0,0,M.UndoHide)
@@ -902,7 +1301,7 @@ local function install()
         end)
         b:SetScript("OnLeave",function() GameTooltip:Hide() end)
     end
-    SendMailNameEditBox:HookScript("OnTextChanged",refreshRecipient)
+    SendMailNameEditBox:HookScript("OnTextChanged",function() refreshRecipient() end)
     local launch = CreateFrame("Button",nil,SendMailFrame)
     launch:SetSize(24,24)
     launch:SetPoint("LEFT",SendMailNameEditBox,"RIGHT",2,0)
@@ -944,10 +1343,17 @@ local function scheduleRosterRefresh(source)
         flushRoster()
     end
 end
-for _, event in ipairs({"IGNORELIST_UPDATE","MAIL_SHOW","MAIL_CLOSED","MAIL_SEND_SUCCESS","MAIL_FAILED","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_LOGIN","PLAYER_ENTERING_WORLD","BN_FRIEND_INFO_CHANGED","BN_FRIEND_ACCOUNT_ONLINE","FRIENDLIST_UPDATE","GUILD_ROSTER_UPDATE","CLUB_ADDED","CLUB_MEMBER_ADDED","CLUB_MEMBER_UPDATED"}) do frame:RegisterEvent(event) end
-frame:SetScript("OnEvent",function(_,event)
+for _, event in ipairs({"IGNORELIST_UPDATE","MAIL_SHOW","MAIL_CLOSED","MAIL_SEND_SUCCESS","MAIL_FAILED",
+    "PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED","PLAYER_LOGIN","PLAYER_ENTERING_WORLD","BN_FRIEND_INFO_CHANGED",
+    "BN_FRIEND_ACCOUNT_ONLINE","FRIENDLIST_UPDATE","GUILD_ROSTER_UPDATE","PLAYER_GUILD_UPDATE","INITIAL_CLUBS_LOADED",
+    "CLUB_ADDED","CLUB_REMOVED","CLUB_MEMBER_ADDED","CLUB_MEMBER_UPDATED","CLUB_MEMBER_REMOVED","CLUB_MEMBERS_UPDATED"}) do
+    frame:RegisterEvent(event)
+end
+frame:SetScript("OnEvent",function(_,event,unitOrClub)
     if event=="PLAYER_LOGIN" then
         activeTab="All"; offset=0; selectedName=nil
+        checkedBook=nil
+        temporary={}; sessionOptions={}; currentGuild=nil
         directory=nil
         rosterSources.all=true
         rosterSources.login=true
@@ -988,5 +1394,24 @@ frame:SetScript("OnEvent",function(_,event)
     elseif event=="BN_FRIEND_INFO_CHANGED" or event=="BN_FRIEND_ACCOUNT_ONLINE" then scheduleRosterRefresh("battle")
     elseif event=="FRIENDLIST_UPDATE" then scheduleRosterRefresh("friend")
     elseif event=="IGNORELIST_UPDATE" then scheduleRosterRefresh("ignore")
+    elseif event=="PLAYER_GUILD_UPDATE" or event=="CLUB_MEMBER_REMOVED" or event=="CLUB_REMOVED" then
+        local value=P.Plain(unitOrClub)
+        if event=="PLAYER_GUILD_UPDATE" then
+            if value and value~="player" then return end
+        elseif currentGuild and currentGuild.id and value and tostring(value)~=currentGuild.id then return end
+        -- Stop suggesting a departed member immediately, even if the roster
+        -- refresh must wait for combat to end. Rebuild once per event burst.
+        if currentGuild then
+            local lists=P.DB().guildRosters
+            local rosters=lists and lists[currentGuild.group]
+            if rosters and currentGuild.id and event~="PLAYER_GUILD_UPDATE" then rosters[currentGuild.id]=nil end
+            if next(currentGuild.rows) then
+                currentGuild.rows={}
+                directory=nil; selectedName=nil
+                dismissSuggestions()
+                if mailboxOpen and not rosterLocked() then refresh() end
+            end
+        end
+        scheduleRosterRefresh("guild")
     else scheduleRosterRefresh("guild") end
 end)

@@ -1,4 +1,4 @@
-GrinMail 1.0.9
+GrinMail 1.0.10
 
 A standalone mail contact helper for World of Warcraft: Forever (interface 16001).
 No required addon dependencies. English interface.
@@ -13,9 +13,29 @@ Blizzard's suggestion provider is disabled for this recipient field while GrinMa
 is installed there, preventing unknown native cross-ruleset suggestions.
 
 CONTACTS
-Alts are lavender, friends blue, and guildmates green. Alt color takes priority,
-then friend color. Gold marks favorites and selection.
-Other saved/recent recipients are white. Labels show saved/recent/social status.
+Characters on the same WoW account share friends, favorites and recent mail
+recipients within a region, ruleset and faction. Your current character stays
+hidden. Favorites and history changes apply to the whole group.
+
+Click Sources beside Help to choose which friends, guildmates, alts and recent
+recipients appear in contacts and To suggestions on this character. Changes save
+automatically. Click Back to contacts at the top or bottom to return. Hiding a
+source keeps your history and manual favorites. A person with multiple roles
+can still appear through another enabled source.
+
+Guild shows your current guild by default. Each roster refresh replaces the
+previous membership list, so anyone who leaves loses their guild label.
+Enable "Include alts' other guilds" to also see the last roster learned on
+matching alts. Log into those alts to refresh their guilds.
+
+After updating, GrinMail combines older character lists automatically when it
+can identify their owners. If a list is missing, log into that character once
+and log out normally before returning to your alt. Unidentified lists stay
+separate. Original lists are retained for rollback.
+
+Name colors in priority order are lavender for alts, blue for friends, green
+for guildmates and amber for recent recipients. Other favorites appear in white.
+Recent tracks successful mail sends only. GrinMail never imports recent players.
 Click a dim star to favorite a contact, or its gold star to remove the favorite.
 Class icons and colored class details help distinguish characters.
 All seven tabs stay visible in two balanced rows:
@@ -56,7 +76,7 @@ writes/loads; simultaneous clients may overwrite each other's SavedVariables.
 
 COMMANDS
 /grinmail          Open/close contacts while Send Mail is visible.
-/grinmail status   Show local roster/filter diagnostics.
+/grinmail status   Show the address book group and roster/filter diagnostics.
 
 LIMITATIONS
 Battle.net character names are learned when their game accounts are exposed
@@ -64,9 +84,9 @@ online in the same project, region and faction. Offline friends may only appear
 if previously cached. Battle.net entries without verified matching ruleset/realm
 are hidden. Autocomplete uses only GrinMail's eligible contact list; unknown native
 names are not included. You can still enter a recipient manually.
-Contact data is isolated by realm/faction where available, otherwise character
-GUID/faction. In Forever this commonly means a separate cache per character.
-Social flags are cached; a former friend/guildmate can retain their previous label.
+If your region or ruleset is unavailable, new names stay on that character
+until GrinMail can verify the group. Guild names may take a moment to appear
+while the roster loads. A former friend may keep a cached friend label.
 No guaranteed compatibility with addons that replace the entire send-mail UI.
 
 GRINIKTH USERS
@@ -92,5 +112,4 @@ automatic mail sending, item attachment or confirmation acceptance.
 User performs every send. The addon only supplies recipient suggestions.
 
 STATUS
-GrinMail began as the mail module in Grinikth 2.1.33. The author tested the
-1.0.9 changes in game before release.
+GrinMail began as the mail module in Grinikth 2.1.33.
